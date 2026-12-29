@@ -84,8 +84,12 @@ void emitProgress(JNIEnv* env, jobject callback, jmethodID onProgress, int progr
 
 class TokenBytesStreamBuf final : public std::streambuf {
 public:
-    TokenBytesStreamBuf(JNIEnv* env, jobject callback, jmethodID method)
-        : mEnv(env), mCallback(callback), mMethod(method) {}
+    TokenBytesStreamBuf(
+        JNIEnv* env,
+        jobject callback,
+        jmethodID method,
+        const MNN::Transformer::LlmContext* ctx)
+        : mEnv(env), mCallback(callback), mMethod(method), mCtx(ctx) {}
 
 protected:
     std::streamsize xsputn(const char* s, std::streamsize count) override {
@@ -104,8 +108,20 @@ protected:
     }
 
 private:
+    void markUserCancel() {
+        g_cancel.store(true, std::memory_order_release);
+        if (mCtx) {
+            const_cast<MNN::Transformer::LlmContext*>(mCtx)->status =
+                MNN::Transformer::LlmStatus::USER_CANCEL;
+        }
+    }
+
     void emitBytes(const char* data, std::streamsize count) {
-        if (!mCallback || !mMethod || count <= 0 || g_cancel.load(std::memory_order_acquire)) {
+        if (g_cancel.load(std::memory_order_acquire)) {
+            markUserCancel();
+            return;
+        }
+        if (!mCallback || !mMethod || count <= 0) {
             return;
         }
         const jsize len = static_cast<jsize>(count);
@@ -114,14 +130,16 @@ private:
             if (mEnv->ExceptionCheck()) {
                 mEnv->ExceptionClear();
             }
-            g_cancel.store(true, std::memory_order_release);
+            markUserCancel();
             return;
         }
         mEnv->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(data));
         mEnv->CallVoidMethod(mCallback, mMethod, arr);
         if (mEnv->ExceptionCheck()) {
             mEnv->ExceptionClear();
-            g_cancel.store(true, std::memory_order_release);
+            markUserCancel();
+        } else if (g_cancel.load(std::memory_order_acquire)) {
+            markUserCancel();
         }
         mEnv->DeleteLocalRef(arr);
     }
@@ -129,6 +147,7 @@ private:
     JNIEnv* mEnv;
     jobject mCallback;
     jmethodID mMethod;
+    const MNN::Transformer::LlmContext* mCtx;
 };
 
 jlongArray makeStatsArray(JNIEnv* env, jlong promptLen, jlong genLen, jlong prefillUs, jlong decodeUs, jlong cancelled) {
@@ -301,6 +320,22 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmReset(
     }
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_v8core_app_engine_NativeBridge_nativeLlmSetConfig(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring jOverrideJson) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    if (!g_llm) {
+        return JNI_FALSE;
+    }
+    const std::string overrideJson = jstringToStdString(env, jOverrideJson);
+    if (overrideJson.empty()) {
+        return JNI_FALSE;
+    }
+    return g_llm->set_config(overrideJson) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_com_v8core_app_engine_NativeBridge_nativeLlmStop(
     JNIEnv* /*env*/,
@@ -341,25 +376,13 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
     const std::string prompt = jstringToStdString(env, jPrompt);
     const int limit = maxNewTokens < 0 ? 512 : static_cast<int>(maxNewTokens);
 
-    TokenBytesStreamBuf buf(env, callback, onTokenBytes);
+    TokenBytesStreamBuf buf(env, callback, onTokenBytes, g_llm->getContext());
     std::ostream os(&buf);
 
-    if (limit == 0) {
-        g_llm->response(prompt, &os, "", 0);
-    } else {
-        g_llm->response(prompt, &os, "", 1);
-        int generated = 1;
-        while (generated < limit &&
-               !g_cancel.load(std::memory_order_acquire) &&
-               !g_llm->stoped()) {
-            const auto* ctx = g_llm->getContext();
-            if (!ctx || ctx->status != MNN::Transformer::LlmStatus::MAX_TOKENS_FINISHED) {
-                break;
-            }
-            g_llm->generate(1);
-            ++generated;
-        }
-    }
+    // Continuous response() avoids per-token generate(1) saveCheckpoint/re-entry overhead.
+    // Mid-stream cancellation sets mContext->status = USER_CANCEL on this decode thread
+    // inside TokenBytesStreamBuf, causing forwardVec() to abort immediately.
+    g_llm->response(prompt, &os, "", limit);
 
     const auto* ctx = g_llm->getContext();
     const jlong cancelled = g_cancel.load(std::memory_order_acquire) ? 1L : 0L;

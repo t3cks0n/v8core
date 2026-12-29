@@ -8,6 +8,8 @@ interface InferenceEngine {
 
     suspend fun loadLlm(configPath: String, config: RuntimeConfig = RuntimeConfig()): Boolean
 
+    suspend fun updateLlmConfig(overrideJson: String): Boolean = false
+
     suspend fun loadDiffusion(
         modelDir: String,
         modelType: Int = DiffusionModelTypes.SD_1_5,

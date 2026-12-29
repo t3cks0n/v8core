@@ -6,49 +6,45 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddLink
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -58,6 +54,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -70,9 +68,15 @@ import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
 import com.v8core.app.engine.DiffusionModelTypes
 import com.v8core.app.engine.EngineMode
+import com.v8core.app.ui.theme.AccentBlue
+import com.v8core.app.ui.theme.AccentBlueDim
+import com.v8core.app.ui.theme.ObsidianBg
+import com.v8core.app.ui.theme.ObsidianBorder
+import com.v8core.app.ui.theme.ObsidianCard
+import com.v8core.app.ui.theme.ObsidianCardHigh
+import com.v8core.app.ui.theme.StatusGreen
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsScreen(
     viewModel: ModelsViewModel,
@@ -88,6 +92,7 @@ fun ModelsScreen(
 
     var showKindPicker by remember { mutableStateOf(false) }
     var showManualPathDialog by remember { mutableStateOf(false) }
+    var showPathsPanel by remember { mutableStateOf(false) }
     var manualPathText by remember { mutableStateOf("/storage/emulated/0/") }
     var pendingImportKind by remember { mutableStateOf(ModelKind.LLM) }
 
@@ -104,10 +109,8 @@ fun ModelsScreen(
     val linkFolderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri != null) {
-            if (!viewModel.linkFolderFromUri(uri)) {
-                showManualPathDialog = true
-            }
+        if (uri != null && !viewModel.linkFolderFromUri(uri)) {
+            showManualPathDialog = true
         }
     }
 
@@ -123,7 +126,7 @@ fun ModelsScreen(
         AlertDialog(
             onDismissRequest = { showKindPicker = false },
             title = { Text("Copy via SAF") },
-            text = { Text("Choose target folder type for app-private copy (use for Termux/non-shared URIs).") },
+            text = { Text("Choose target type for app-private copy (for non-shared URIs).") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingImportKind = ModelKind.LLM
@@ -144,7 +147,7 @@ fun ModelsScreen(
     if (showManualPathDialog) {
         AlertDialog(
             onDismissRequest = { showManualPathDialog = false },
-            title = { Text("Link Shared Folder Path") },
+            title = { Text("Link Shared Folder") },
             text = {
                 OutlinedTextField(
                     value = manualPathText,
@@ -166,178 +169,304 @@ fun ModelsScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                ),
-                title = { Text("Models") },
-                actions = {
-                    IconButton(onClick = viewModel::rescan) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan models")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "active_engine", contentType = "status_card") {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (engineMode == EngineMode.IDLE) {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        }
-                    )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
+        // Slim 48dp header
+        Surface(color = ObsidianBg) {
+            Column(modifier = Modifier.statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(start = 14.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.Memory, contentDescription = null)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Active Native Engine", style = MaterialTheme.typography.labelMedium)
-                            val label = when (engineMode) {
-                                EngineMode.IDLE -> "IDLE"
-                                EngineMode.LLM -> "LLM: ${activeModel?.name ?: "loaded"}"
-                                EngineMode.DIFFUSION -> "DIFFUSION: ${activeModel?.name ?: "loaded"}"
-                            }
-                            Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (engineMode != EngineMode.IDLE) {
-                            OutlinedButton(onClick = viewModel::unload, enabled = !isBusy) {
-                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Unload")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!state.hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                item(key = "all_files_banner", contentType = "permission_card") {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("Read Models In-Place (No Copy)", style = MaterialTheme.typography.titleSmall)
-                            }
-                            Text(
-                                text = "Grant All Files Access to scan nested LLM & Diffusion folders directly from /sdcard without duplicating gigabytes.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = {
-                                    val intent = Intent(
+                    Text(
+                        text = "Models",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        onClick = {
+                            if (state.hasAllFilesAccess) {
+                                linkFolderPicker.launch(null)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                context.startActivity(
+                                    Intent(
                                         Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                         Uri.parse("package:${context.packageName}")
                                     )
-                                    context.startActivity(intent)
-                                }
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = AccentBlueDim,
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.AddLink, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(14.dp))
+                            Text("Link", style = MaterialTheme.typography.labelMedium, color = AccentBlue, maxLines = 1)
+                        }
+                    }
+                    IconButton(onClick = viewModel::rescan, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", modifier = Modifier.size(19.dp))
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder.copy(alpha = 0.7f))
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Compact 42dp active engine strip
+            item(key = "active_engine", contentType = "status_strip") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianCard,
+                    border = BorderStroke(0.5.dp, ObsidianBorder),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val isLoaded = engineMode != EngineMode.IDLE
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isLoaded) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val statusLabel = when (engineMode) {
+                            EngineMode.IDLE -> "Engine Idle · NEON"
+                            EngineMode.LLM -> "LLM: ${activeModel?.name ?: "loaded"}"
+                            EngineMode.DIFFUSION -> "SD: ${activeModel?.name ?: "loaded"}"
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isLoaded) {
+                            Surface(
+                                onClick = { if (!isBusy) viewModel.unload() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = ObsidianCardHigh,
+                                modifier = Modifier.height(28.dp)
                             ) {
-                                Text("Enable All Files Access")
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Unload", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            item(key = "actions", contentType = "actions") {
+            // Filter + collapsed Paths toggle row
+            item(key = "filters", contentType = "filters") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth().height(32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Button(
-                        onClick = { linkFolderPicker.launch(null) },
-                        enabled = state.hasAllFilesAccess && !isBusy,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Link Folder")
+                    val chips = listOf(
+                        ModelFilter.ALL to "All",
+                        ModelFilter.LLM to "LLM",
+                        ModelFilter.DIFFUSION to "SD"
+                    )
+                    chips.forEach { (f, label) ->
+                        val selected = state.filter == f
+                        Surface(
+                            onClick = { viewModel.setFilter(f) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) AccentBlueDim else ObsidianCard,
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { showKindPicker = true },
-                        enabled = !state.isImporting && !isBusy,
-                        modifier = Modifier.weight(1f)
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        onClick = { showPathsPanel = !showPathsPanel },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (showPathsPanel) AccentBlueDim else ObsidianCard,
+                        border = BorderStroke(0.5.dp, ObsidianBorder),
+                        modifier = Modifier.height(30.dp)
                     ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy via SAF")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = if (showPathsPanel) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                "Paths",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (showPathsPanel) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
 
-            if (state.hasAllFilesAccess) {
-                item(key = "linked_roots", contentType = "linked_roots") {
+            // Expandable Paths panel (collapsed by default)
+            item(key = "paths_panel", contentType = "paths_panel") {
+                AnimatedVisibility(visible = showPathsPanel) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = ObsidianCard,
+                        border = BorderStroke(0.5.dp, ObsidianBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Linked In-Place Roots", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(onClick = { showManualPathDialog = true }) {
-                                    Text("+ Path")
+                            if (!state.hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Surface(
+                                    onClick = {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                Uri.parse("package:${context.packageName}")
+                                            )
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = AccentBlueDim,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            "Enable All Files Access (in-place)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = AccentBlue,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
-                            Text(
-                                text = "${viewModel.defaultSharedRoot()} (default)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            state.customRoots.sorted().forEach { root ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = root,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = { viewModel.removeCustomRoot(root) },
-                                        modifier = Modifier.size(28.dp)
+
+                            if (state.hasAllFilesAccess) {
+                                Text(
+                                    text = "${viewModel.defaultSharedRoot()} (default)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                state.customRoots.sorted().forEach { root ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Unlink root", modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = root,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.removeCustomRoot(root) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Unlink", modifier = Modifier.size(14.dp))
+                                        }
                                     }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    onClick = { showManualPathDialog = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ObsidianCardHigh,
+                                    modifier = Modifier.weight(1f).height(32.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("+ Path", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                }
+                                Surface(
+                                    onClick = { if (!state.isImporting && !isBusy) showKindPicker = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ObsidianCardHigh,
+                                    modifier = Modifier.weight(1f).height(32.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Copy via SAF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(ObsidianCardHigh, RoundedCornerShape(8.dp))
+                                    .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = state.adbPath,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { clipboard.setText(AnnotatedString(state.adbPath)) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy path", modifier = Modifier.size(14.dp))
                                 }
                             }
                         }
@@ -347,22 +476,17 @@ fun ModelsScreen(
 
             if (state.isImporting) {
                 item(key = "importing", contentType = "import_progress") {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ObsidianCard,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
+                            modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("Copying ${state.importFileName}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            LinearProgressIndicator(
-                                progress = { state.importProgress },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Text("Copying ${state.importFileName}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            LinearProgressIndicator(progress = { state.importProgress }, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -372,56 +496,29 @@ fun ModelsScreen(
                 item(key = "status_msg", contentType = "status_msg") {
                     Text(
                         text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AccentBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { viewModel.clearStatus() }.padding(horizontal = 4.dp)
                     )
-                }
-            }
-
-            item(key = "adb_path", contentType = "adb_path") {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("ADB Push Path (nested auto-detect)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(state.adbPath, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        IconButton(onClick = { clipboard.setText(AnnotatedString(state.adbPath)) }) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy ADB path", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-
-            item(key = "filters", contentType = "filters") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModelFilter.entries.forEach { f ->
-                        FilterChip(
-                            selected = state.filter == f,
-                            onClick = { viewModel.setFilter(f) },
-                            label = { Text(f.label) }
-                        )
-                    }
                 }
             }
 
             if (state.filteredModels.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
-                    Text(
-                        text = "No models discovered. Enable All Files Access & link a shared folder, or push to ADB path.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No models found. Tap Link or Paths.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             } else {
                 items(
@@ -429,7 +526,7 @@ fun ModelsScreen(
                     key = { it.id },
                     contentType = { it.kind.name }
                 ) { model ->
-                    ModelItemCard(
+                    CompactModelCard(
                         model = model,
                         isActive = activeModel?.id == model.id,
                         isBusy = isBusy,
@@ -443,7 +540,7 @@ fun ModelsScreen(
 }
 
 @Composable
-private fun ModelItemCard(
+private fun CompactModelCard(
     model: InstalledModel,
     isActive: Boolean,
     isBusy: Boolean,
@@ -451,96 +548,108 @@ private fun ModelItemCard(
     onDelete: () -> Unit
 ) {
     val typeBadge = if (model.kind == ModelKind.DIFFUSION) {
-        model.autoDiffusionType?.let { DiffusionModelTypes.label(it) } ?: "Diffusion"
+        model.autoDiffusionType?.let { DiffusionModelTypes.label(it) } ?: "SD"
     } else {
         "LLM"
     }
+    val modeLabel = model.storageMode.label.lowercase(Locale.US)
+    val metaLine = buildString {
+        append(String.format(Locale.US, "%.1f MB", model.validation.sizeMb))
+        if (model.metadataSummary.isNotBlank()) {
+            append(" · ")
+            append(model.metadataSummary)
+        } else if (!model.validation.isValid) {
+            append(" · ")
+            append(model.validation.summary)
+        }
+        append(" · ")
+        append(modeLabel)
+        if (model.relativeGroup.isNotBlank()) {
+            append(" · ")
+            append(model.relativeGroup)
+        }
+    }
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        ),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianCard,
+        border = BorderStroke(0.5.dp, if (isActive) AccentBlue.copy(alpha = 0.6f) else ObsidianBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = model.displayPathLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = typeBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            text = model.storageMode.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
-            Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = if (model.validation.isValid) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (model.validation.isValid) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                )
-                val meta = if (model.metadataSummary.isNotBlank()) model.metadataSummary else model.validation.summary
                 Text(
-                    text = String.format(Locale.US, "%.1f MB • %s", model.validation.sizeMb, meta),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onLoad,
-                    enabled = model.validation.isValid && !isBusy && !isActive,
+                    text = model.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = ObsidianCardHigh
                 ) {
-                    Text(if (isActive) "Active" else "Load")
+                    Text(
+                        text = typeBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
                 }
-                IconButton(onClick = onDelete, enabled = !isBusy) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete model")
+                val canLoad = model.validation.isValid && !isBusy && !isActive
+                Surface(
+                    onClick = { if (canLoad) onLoad() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = when {
+                        isActive -> StatusGreen.copy(alpha = 0.18f)
+                        canLoad -> AccentBlue
+                        else -> ObsidianCardHigh
+                    },
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isActive) "Active" else "Load",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = when {
+                                isActive -> StatusGreen
+                                canLoad -> Color(0xFF081426)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { if (!isBusy) onDelete() },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
+            Text(
+                text = metaLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (model.validation.isValid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

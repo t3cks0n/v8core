@@ -47,6 +47,7 @@ object NativeBridge {
     }
 
     external fun nativeLoadLlm(configPath: String, overrideJson: String): Boolean
+    external fun nativeLlmSetConfig(overrideJson: String): Boolean
     external fun nativeUnloadAll()
     external fun nativeLlmReset()
     external fun nativeLlmStop()

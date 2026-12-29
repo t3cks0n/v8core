@@ -3,20 +3,35 @@ package com.v8core.app.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -25,8 +40,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
 import com.v8core.app.V8CoreApplication
 import com.v8core.app.data.ModelKind
 import com.v8core.app.engine.EngineMode
@@ -38,13 +57,18 @@ import com.v8core.app.ui.diffusion.DiffusionViewModel
 import com.v8core.app.ui.models.ModelsScreen
 import com.v8core.app.ui.models.ModelsViewModel
 import com.v8core.app.ui.settings.SettingsSheet
+import com.v8core.app.ui.theme.AccentBlue
+import com.v8core.app.ui.theme.AccentBlueDim
+import com.v8core.app.ui.theme.ObsidianBg
+import com.v8core.app.ui.theme.ObsidianBorder
+import com.v8core.app.ui.theme.ObsidianNav
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
-private enum class V8Tab(val label: String) {
-    CHAT("Chat"),
-    DIFFUSION("Diffusion"),
-    MODELS("Models")
+private enum class V8Tab {
+    CHAT,
+    DIFFUSION,
+    MODELS
 }
 
 private val TabSwitchSpring = spring<Float>(
@@ -60,6 +84,7 @@ fun V8CoreApp(app: V8CoreApplication) {
     val activeModel by app.activeModel.collectAsState()
     val isBusy by app.isBusy.collectAsState()
     val isLoadingModel by app.isLoadingModel.collectAsState()
+    val config by app.settingsRepository.configFlow.collectAsState(initial = app.latestConfig)
 
     var showSettings by remember { mutableStateOf(false) }
 
@@ -104,39 +129,27 @@ fun V8CoreApp(app: V8CoreApplication) {
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            NavigationBar {
-                V8Tab.entries.forEach { tab ->
-                    val selected = pagerState.targetPage == tab.ordinal
-                    val iconTint by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "nav_tint_${tab.name}"
-                    )
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { navigateToTab(tab) },
-                        icon = {
-                            val icon = when (tab) {
-                                V8Tab.CHAT -> Icons.Rounded.ChatBubble
-                                V8Tab.DIFFUSION -> Icons.Rounded.AutoAwesome
-                                V8Tab.MODELS -> Icons.Rounded.Folder
-                            }
-                            Icon(icon, contentDescription = null, tint = iconTint)
-                        },
-                        label = { Text(tab.label) }
-                    )
+    val toggleThinking: () -> Unit = remember(app) {
+        {
+            val updated = app.latestConfig.copy(enableThinking = !app.latestConfig.enableThinking)
+            app.appScope.launch {
+                app.settingsRepository.save(updated)
+                if (app.engine.mode.value == EngineMode.LLM) {
+                    app.engine.updateLlmConfig(updated.toThinkingOverrideJson())
                 }
             }
+        }
+    }
+
+    Scaffold(
+        containerColor = ObsidianBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            CompactBottomBar(
+                selectedIndex = pagerState.targetPage,
+                onSelect = { idx -> navigateToTab(V8Tab.entries[idx]) }
+            )
         }
     ) { outerPadding ->
         HorizontalPager(
@@ -165,6 +178,8 @@ fun V8CoreApp(app: V8CoreApplication) {
                         viewModel = chatViewModel,
                         activeLlmName = activeModel?.takeIf { it.kind == ModelKind.LLM }?.name,
                         isLoadingModel = isLoadingModel,
+                        thinkingEnabled = config.enableThinking,
+                        onToggleThinking = toggleThinking,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) },
                         onOpenSettings = { showSettings = true }
                     )
@@ -191,6 +206,7 @@ fun V8CoreApp(app: V8CoreApplication) {
     if (showSettings) {
         SettingsSheetHost(
             app = app,
+            config = config,
             isLlmLoaded = engineMode == EngineMode.LLM && activeModel?.kind == ModelKind.LLM,
             isBusy = isBusy,
             onDismiss = { showSettings = false }
@@ -199,14 +215,74 @@ fun V8CoreApp(app: V8CoreApplication) {
 }
 
 @Composable
+private fun CompactBottomBar(
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val items = listOf(
+        Triple("Chat", Icons.Rounded.ChatBubbleOutline, Icons.Rounded.ChatBubble),
+        Triple("Diffusion", Icons.Rounded.AutoAwesome, Icons.Rounded.AutoAwesome),
+        Triple("Models", Icons.Rounded.FolderOpen, Icons.Rounded.Folder),
+    )
+    Surface(
+        color = ObsidianNav,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { idx, (label, idleIcon, activeIcon) ->
+                    val selected = idx == selectedIndex
+                    val tint by animateColorAsState(
+                        if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "navTint",
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(idx) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) AccentBlueDim else Color.Transparent)
+                                .padding(horizontal = 14.dp, vertical = 3.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (selected) activeIcon else idleIcon,
+                                contentDescription = label,
+                                tint = tint,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsSheetHost(
     app: V8CoreApplication,
+    config: RuntimeConfig,
     isLlmLoaded: Boolean,
     isBusy: Boolean,
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val config by app.settingsRepository.configFlow.collectAsState(initial = app.latestConfig)
 
     SettingsSheet(
         currentConfig = config,
@@ -219,6 +295,8 @@ private fun SettingsSheetHost(
                 val current = app.activeModel.value
                 if (reload && current != null && current.kind == ModelKind.LLM) {
                     app.loadModel(current, overrideConfig = updated)
+                } else if (app.engine.mode.value == EngineMode.LLM) {
+                    app.engine.updateLlmConfig(updated.toThinkingOverrideJson())
                 }
             }
         }

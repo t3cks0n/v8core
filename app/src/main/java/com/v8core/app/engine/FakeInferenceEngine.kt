@@ -21,12 +21,21 @@ class FakeInferenceEngine(
     private val cancelRequested = AtomicBoolean(false)
     var resetCount: Int = 0
         private set
+    var lastConfigJson: String? = null
+        private set
 
     override suspend fun loadLlm(configPath: String, config: RuntimeConfig): Boolean {
         cancelRequested.set(true)
         _mode.value = EngineMode.IDLE
         cancelRequested.set(false)
+        lastConfigJson = config.toMnnOverrideJson()
         _mode.value = EngineMode.LLM
+        return true
+    }
+
+    override suspend fun updateLlmConfig(overrideJson: String): Boolean {
+        if (_mode.value != EngineMode.LLM) return false
+        lastConfigJson = overrideJson
         return true
     }
 

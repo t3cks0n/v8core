@@ -45,11 +45,14 @@ data class DiffusionRunRequest(
 
 data class RuntimeConfig(
     val threads: Int = 4,
-    val useMmap: Boolean = true,
+    val powerMode: String = "high",
+    val useMmap: Boolean = false,
     val maxNewTokens: Int = 512,
     val temperature: Float = 0.7f,
     val topP: Float = 0.9f,
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+    val enableThinking: Boolean = false,
+    val immersiveFullscreen: Boolean = false,
     val diffusionMemoryMode: Int = MemoryMode.LOW_RAM,
     val diffusionSteps: Int = 6,
     val diffusionModelType: Int = DiffusionModelTypes.SD_1_5
@@ -57,22 +60,29 @@ data class RuntimeConfig(
     fun toMnnOverrideJson(): String {
         val tempStr = String.format(Locale.US, "%.4f", temperature)
         val topPStr = String.format(Locale.US, "%.4f", topP)
+        val safePower = if (powerMode == "normal" || powerMode == "low") powerMode else "high"
         return buildString {
             append('{')
             append("\"backend_type\":\"cpu\",")
             append("\"thread_num\":").append(threads).append(',')
+            append("\"power\":\"").append(safePower).append("\",")
             append("\"precision\":\"low\",")
             append("\"memory\":\"low\",")
             append("\"use_mmap\":").append(useMmap).append(',')
+            append("\"reuse_kv\":true,")
             append("\"max_new_tokens\":").append(maxNewTokens).append(',')
             append("\"temperature\":").append(tempStr).append(',')
-            append("\"topP\":").append(topPStr)
+            append("\"topP\":").append(topPStr).append(',')
+            append("\"jinja\":{\"context\":{\"enable_thinking\":").append(enableThinking).append("}}")
             if (systemPrompt.isNotBlank()) {
                 append(",\"system_prompt\":\"").append(escapeJson(systemPrompt)).append('"')
             }
             append('}')
         }
     }
+
+    fun toThinkingOverrideJson(): String =
+        "{\"jinja\":{\"context\":{\"enable_thinking\":$enableThinking}}}"
 
     private fun escapeJson(value: String): String = buildString(value.length + 8) {
         for (ch in value) {
@@ -90,14 +100,20 @@ data class RuntimeConfig(
     companion object {
         const val DEFAULT_SYSTEM_PROMPT = "You are a helpful, concise assistant."
 
-        fun helioG36Optimal(systemPrompt: String = DEFAULT_SYSTEM_PROMPT): RuntimeConfig =
+        fun helioG36Optimal(
+            systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+            immersiveFullscreen: Boolean = false
+        ): RuntimeConfig =
             RuntimeConfig(
                 threads = 4,
-                useMmap = true,
+                powerMode = "high",
+                useMmap = false,
                 maxNewTokens = 512,
                 temperature = 0.7f,
                 topP = 0.9f,
                 systemPrompt = systemPrompt,
+                enableThinking = false,
+                immersiveFullscreen = immersiveFullscreen,
                 diffusionMemoryMode = MemoryMode.LOW_RAM,
                 diffusionSteps = 6,
                 diffusionModelType = DiffusionModelTypes.SD_1_5

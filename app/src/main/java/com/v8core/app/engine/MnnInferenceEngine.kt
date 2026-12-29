@@ -31,6 +31,14 @@ class MnnInferenceEngine : InferenceEngine {
             ok
         }
 
+    override suspend fun updateLlmConfig(overrideJson: String): Boolean =
+        withContext(nativeDispatcher) {
+            if (!NativeBridge.isLoaded || _mode.value != EngineMode.LLM) {
+                return@withContext false
+            }
+            NativeBridge.nativeLlmSetConfig(overrideJson)
+        }
+
     override suspend fun loadDiffusion(
         modelDir: String,
         modelType: Int,

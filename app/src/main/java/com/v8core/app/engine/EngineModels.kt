@@ -85,7 +85,9 @@ data class DiffusionRunRequest(
     val steps: Int = 4,
     val seed: Int = -1,
     val useCfg: Boolean = false,
-    val cfgScale: Float = 4.5f,
+    val cfgScale: Float = 1.5f,
+    val clipSkip: Int = 1,
+    val negativePrompt: String = "",
     val batchCount: Int = 1,
     val outputFormat: String = "PNG",
     val samplerId: Int = DiffusionSampler.LCM
@@ -117,7 +119,9 @@ data class RuntimeConfig(
         modelSizeMb: Float = 0f,
         tmpPath: String = "",
         supportsThinking: Boolean = true,
-        allowReuseKv: Boolean = true
+        allowReuseKv: Boolean = true,
+        allowKvCacheMmap: Boolean = true,
+        useCachedMmap: Boolean = false
     ): String {
         val tempStr = String.format(Locale.US, "%.4f", temperature)
         val topPStr = String.format(Locale.US, "%.4f", topP)
@@ -131,9 +135,14 @@ data class RuntimeConfig(
             append("\"precision\":\"low\",")
             append("\"memory\":\"low\",")
             append("\"use_mmap\":").append(useMmap).append(',')
-            if (useMmap && tmpPath.isNotBlank()) {
-                append("\"kvcache_mmap\":true,")
-                append("\"tmp_path\":\"").append(escapeJson(tmpPath)).append("\",")
+            if (useMmap) {
+                append("\"use_cached_mmap\":").append(useCachedMmap).append(',')
+                if (tmpPath.isNotBlank()) {
+                    if (allowKvCacheMmap) {
+                        append("\"kvcache_mmap\":true,")
+                    }
+                    append("\"tmp_path\":\"").append(escapeJson(tmpPath)).append("\",")
+                }
             }
             append("\"reuse_kv\":").append(allowReuseKv).append(',')
             append("\"max_new_tokens\":").append(maxNewTokens).append(',')

@@ -126,6 +126,10 @@ class ModelsViewModel(
     }
 
     fun loadModel(model: InstalledModel, onLoaded: (ModelKind) -> Unit = {}) {
+        if (model.backendTag == "GGUF") {
+            _uiState.update { it.copy(statusMessage = "sd.cpp / llama.cpp backend pending") }
+            return
+        }
         if (!model.validation.isValid) {
             _uiState.update { it.copy(statusMessage = "Cannot load: ${model.validation.summary}") }
             return

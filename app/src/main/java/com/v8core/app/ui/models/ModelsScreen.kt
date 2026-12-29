@@ -75,6 +75,7 @@ import com.v8core.app.ui.theme.ObsidianBg
 import com.v8core.app.ui.theme.ObsidianBorder
 import com.v8core.app.ui.theme.ObsidianCard
 import com.v8core.app.ui.theme.ObsidianCardHigh
+import com.v8core.app.ui.theme.StatusAmber
 import com.v8core.app.ui.theme.StatusGreen
 import java.util.Locale
 
@@ -550,7 +551,10 @@ private fun CompactModelCard(
     onUnload: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val typeBadge = if (model.kind == ModelKind.DIFFUSION) {
+    val isGguf = model.backendTag == "GGUF"
+    val typeBadge = if (isGguf) {
+        "GGUF"
+    } else if (model.kind == ModelKind.DIFFUSION) {
         model.autoDiffusionType?.let { DiffusionModelTypes.label(it) } ?: "SD"
     } else {
         "LLM"
@@ -558,18 +562,25 @@ private fun CompactModelCard(
     val modeLabel = model.storageMode.label.lowercase(Locale.US)
     val metaLine = buildString {
         append(String.format(Locale.US, "%.1f MB", model.validation.sizeMb))
-        if (model.metadataSummary.isNotBlank()) {
+        if (isGguf) {
             append(" · ")
-            append(model.metadataSummary)
-        } else if (!model.validation.isValid) {
+            append(if (model.kind == ModelKind.DIFFUSION) "SD" else "LLM")
             append(" · ")
-            append(model.validation.summary)
-        }
-        append(" · ")
-        append(modeLabel)
-        if (model.relativeGroup.isNotBlank()) {
+            append(model.metadataSummary.ifBlank { "sd.cpp / llama.cpp pending" })
+        } else {
+            if (model.metadataSummary.isNotBlank()) {
+                append(" · ")
+                append(model.metadataSummary)
+            } else if (!model.validation.isValid) {
+                append(" · ")
+                append(model.validation.summary)
+            }
             append(" · ")
-            append(model.relativeGroup)
+            append(modeLabel)
+            if (model.relativeGroup.isNotBlank()) {
+                append(" · ")
+                append(model.relativeGroup)
+            }
         }
     }
 
@@ -597,22 +608,23 @@ private fun CompactModelCard(
                 )
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = ObsidianCardHigh
+                    color = if (isGguf) Color(0xFF3A2A12) else ObsidianCardHigh
                 ) {
                     Text(
                         text = typeBadge,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
+                        color = if (isGguf) StatusAmber else MaterialTheme.colorScheme.secondary,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
-                val canLoad = model.validation.isValid && !isBusy && !isActive
+                val canLoad = !isGguf && model.validation.isValid && !isBusy && !isActive
                 Surface(
-                    onClick = { if (canLoad) onLoad() },
+                    onClick = { if (canLoad || isGguf) onLoad() },
                     shape = RoundedCornerShape(12.dp),
                     color = when {
                         isActive -> StatusGreen.copy(alpha = 0.18f)
+                        isGguf -> ObsidianCardHigh
                         canLoad -> AccentBlue
                         else -> ObsidianCardHigh
                     },
@@ -623,10 +635,15 @@ private fun CompactModelCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (isActive) "Active" else "Load",
+                            text = when {
+                                isActive -> "Active"
+                                isGguf -> "Pending"
+                                else -> "Load"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = when {
                                 isActive -> StatusGreen
+                                isGguf -> StatusAmber
                                 canLoad -> Color(0xFF081426)
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -666,7 +683,11 @@ private fun CompactModelCard(
             Text(
                 text = metaLine,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (model.validation.isValid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                color = when {
+                    isGguf -> StatusAmber.copy(alpha = 0.85f)
+                    model.validation.isValid -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.error
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

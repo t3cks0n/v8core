@@ -37,8 +37,10 @@ import kotlin.random.Random
 
 data class DiffusionUiState(
     val prompt: String = "",
+    val negativePrompt: String = "",
     val steps: Int = 4,
     val samplerId: Int = DiffusionSampler.LCM,
+    val clipSkip: Int = 1,
     val seedText: String = "-1",
     val lockSeed: Boolean = false,
     val batchCount: Int = 1,
@@ -51,7 +53,7 @@ data class DiffusionUiState(
     val width: Int = 512,
     val height: Int = 512,
     val useCfg: Boolean = false,
-    val cfgScale: Float = 4.5f,
+    val cfgScale: Float = 1.5f,
     val isGenerating: Boolean = false,
     val progress: Int = 0,
     val progressLabel: String = "",
@@ -101,6 +103,7 @@ class DiffusionViewModel(
     }
 
     fun updatePrompt(value: String) = _uiState.update { it.copy(prompt = value, statusMessage = null) }
+    fun updateNegativePrompt(value: String) = _uiState.update { it.copy(negativePrompt = value) }
     fun updateSteps(value: Int) {
         val clamped = value.coerceIn(1, 20)
         _uiState.update { it.copy(steps = clamped) }
@@ -111,6 +114,7 @@ class DiffusionViewModel(
         _uiState.update { it.copy(samplerId = clamped) }
         onSamplerChanged(clamped)
     }
+    fun updateClipSkip(clipSkip: Int) = _uiState.update { it.copy(clipSkip = clipSkip.coerceIn(1, 3)) }
     fun updateSeedText(value: String) = _uiState.update { it.copy(seedText = value) }
     fun toggleLockSeed() = _uiState.update { it.copy(lockSeed = !it.lockSeed) }
     fun randomizeSeed() = _uiState.update {
@@ -133,7 +137,7 @@ class DiffusionViewModel(
     fun updateMode(mode: String) = _uiState.update { it.copy(mode = if (mode == "img2img") "img2img" else "text2img") }
     fun updateResolution(width: Int, height: Int) = _uiState.update { it.copy(width = width, height = height) }
     fun updateUseCfg(useCfg: Boolean) = _uiState.update { it.copy(useCfg = useCfg) }
-    fun updateCfgScale(scale: Float) = _uiState.update { it.copy(cfgScale = scale.coerceIn(1.0f, 12.0f)) }
+    fun updateCfgScale(scale: Float) = _uiState.update { it.copy(cfgScale = scale.coerceIn(1.0f, 15.0f)) }
 
     fun attachInputImage(uri: Uri) {
         scope.launch(ioDispatcher) {
@@ -279,12 +283,14 @@ class DiffusionViewModel(
                         mode = snapshot.mode,
                         inputImagePath = if (snapshot.mode == "img2img") snapshot.inputImagePath else "",
                         outputPath = tempPng.absolutePath,
-                        width = if (snapshot.modelType == DiffusionModelTypes.SANA) snapshot.width else 512,
-                        height = if (snapshot.modelType == DiffusionModelTypes.SANA) snapshot.height else 512,
+                        width = snapshot.width,
+                        height = snapshot.height,
                         steps = totalSteps,
                         seed = currentSeed,
-                        useCfg = snapshot.modelType == DiffusionModelTypes.SANA && snapshot.useCfg,
+                        useCfg = snapshot.modelType == DiffusionModelTypes.SANA && snapshot.cfgScale > 1.0f,
                         cfgScale = snapshot.cfgScale,
+                        clipSkip = snapshot.clipSkip,
+                        negativePrompt = snapshot.negativePrompt.trim(),
                         batchCount = batch,
                         outputFormat = snapshot.outputFormat,
                         samplerId = snapshot.samplerId

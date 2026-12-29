@@ -124,4 +124,32 @@ class ModelValidatorTest {
         val taiyiModel = byName["taiyi_demo"]!!
         assertEquals(DiffusionModelTypes.TAIYI, taiyiModel.validation.autoDiffusionType)
     }
+
+    @Test
+    fun detectsGgufImageAndLlmFilesWhileSkippingTinyFiles() {
+        val root = temp.newFolder("gguf_root")
+        val imgDir = File(root, "imagemodels").apply { mkdirs() }
+        val imgGguf = File(imgDir, "dreamshaper-7-lcm-q4_0.gguf")
+        imgGguf.writeBytes(ByteArray(6 * 1024 * 1024))
+
+        val llmGguf = File(root, "LFM3-Omni-2B-heretic.i1-Q4_K_M.gguf")
+        llmGguf.writeBytes(ByteArray(6 * 1024 * 1024))
+
+        val tinyGguf = File(root, "tiny-metadata.gguf")
+        tinyGguf.writeBytes(ByteArray(1024))
+
+        val discovered = ModelValidator.discoverModels(root, maxDepth = 4)
+        assertEquals(2, discovered.size)
+
+        val byName = discovered.associateBy { it.name }
+        val imgModel = byName["dreamshaper-7-lcm-q4_0"]!!
+        assertEquals(ModelKind.DIFFUSION, imgModel.kind)
+        assertEquals("GGUF", imgModel.validation.backendTag)
+        assertFalse(imgModel.validation.isValid)
+
+        val llmModel = byName["LFM3-Omni-2B-heretic.i1-Q4_K_M"]!!
+        assertEquals(ModelKind.LLM, llmModel.kind)
+        assertEquals("GGUF", llmModel.validation.backendTag)
+        assertFalse(llmModel.validation.isValid)
+    }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.v8core.app.V8CoreApplication
 import com.v8core.app.data.ModelKind
@@ -85,6 +87,8 @@ fun V8CoreApp(app: V8CoreApplication) {
     val isBusy by app.isBusy.collectAsState()
     val isLoadingModel by app.isLoadingModel.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = app.latestConfig)
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     var showSettings by remember { mutableStateOf(false) }
 
@@ -164,10 +168,12 @@ fun V8CoreApp(app: V8CoreApplication) {
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            CompactBottomBar(
-                selectedIndex = pagerState.targetPage,
-                onSelect = { idx -> navigateToTab(V8Tab.entries[idx]) }
-            )
+            if (!imeVisible) {
+                CompactBottomBar(
+                    selectedIndex = pagerState.targetPage,
+                    onSelect = { idx -> navigateToTab(V8Tab.entries[idx]) }
+                )
+            }
         }
     ) { outerPadding ->
         HorizontalPager(
@@ -207,6 +213,7 @@ fun V8CoreApp(app: V8CoreApplication) {
                         viewModel = diffusionViewModel,
                         engineMode = engineMode,
                         activeDiffusionModel = activeModel?.takeIf { it.kind == ModelKind.DIFFUSION },
+                        imeVisible = imeVisible,
                         onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) }
                     )

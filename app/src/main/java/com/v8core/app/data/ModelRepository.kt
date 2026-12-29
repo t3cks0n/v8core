@@ -23,7 +23,8 @@ data class InstalledModel(
     val storageMode: StorageMode = StorageMode.IN_PLACE,
     val autoDiffusionType: Int? = validation.autoDiffusionType,
     val supportsImg2Img: Boolean = validation.supportsImg2Img,
-    val metadataSummary: String = validation.metadataSummary
+    val metadataSummary: String = validation.metadataSummary,
+    val backendTag: String = validation.backendTag
 ) {
     val configPath: String
         get() = File(path, "config.json").absolutePath
@@ -90,7 +91,8 @@ class ModelRepository(private val context: Context) {
                         storageMode = storageMode,
                         autoDiffusionType = d.validation.autoDiffusionType,
                         supportsImg2Img = d.validation.supportsImg2Img,
-                        metadataSummary = d.validation.metadataSummary
+                        metadataSummary = d.validation.metadataSummary,
+                        backendTag = d.validation.backendTag
                     )
                 )
             }
@@ -199,8 +201,9 @@ class ModelRepository(private val context: Context) {
     }
 
     fun deleteModel(model: InstalledModel): Boolean {
-        val dir = File(model.path)
-        return !dir.exists() || dir.deleteRecursively()
+        val target = File(model.path)
+        if (!target.exists()) return true
+        return if (target.isFile) target.delete() else target.deleteRecursively()
     }
 
     fun copyUriToCacheFile(uri: Uri, prefix: String = "sd_input"): String? {

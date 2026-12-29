@@ -36,13 +36,27 @@ class RuntimeConfigTest {
             modelSizeMb = 2500f,
             tmpPath = "/data/cache/mnn",
             supportsThinking = false,
-            allowReuseKv = false
+            allowReuseKv = false,
+            allowKvCacheMmap = false,
+            useCachedMmap = false
         )
         assertTrue(largeJson.contains("\"use_mmap\":true"))
-        assertTrue(largeJson.contains("\"kvcache_mmap\":true"))
+        assertTrue(largeJson.contains("\"use_cached_mmap\":false"))
+        assertFalse(largeJson.contains("kvcache_mmap"))
         assertTrue(largeJson.contains("\"tmp_path\":\"/data/cache/mnn\""))
         assertTrue(largeJson.contains("\"reuse_kv\":false"))
         assertFalse(largeJson.contains("enable_thinking"))
+
+        val req = DiffusionRunRequest(
+            prompt = "sunset",
+            outputPath = "/tmp/out.png",
+            negativePrompt = "blurry",
+            clipSkip = 2,
+            cfgScale = 2.0f
+        )
+        assertEquals("blurry", req.negativePrompt)
+        assertEquals(2, req.clipSkip)
+        assertEquals(2.0f, req.cfgScale, 0.001f)
     }
 
     @Test

@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 data class ModelProbe(
     val supportsThinking: Boolean,
-    val allowReuseKv: Boolean
+    val allowReuseKv: Boolean,
+    val allowKvCacheMmap: Boolean
 )
 
 class MnnInferenceEngine : InferenceEngine {
@@ -50,7 +51,9 @@ class MnnInferenceEngine : InferenceEngine {
             modelSizeMb = modelSizeMb,
             tmpPath = tmpPath,
             supportsThinking = probe.supportsThinking,
-            allowReuseKv = probe.allowReuseKv
+            allowReuseKv = probe.allowReuseKv,
+            allowKvCacheMmap = probe.allowKvCacheMmap,
+            useCachedMmap = false
         )
         val ok = NativeBridge.nativeLoadLlm(configPath, overrideJson)
         _mode.value = if (ok) EngineMode.LLM else EngineMode.IDLE
@@ -231,7 +234,14 @@ class MnnInferenceEngine : InferenceEngine {
         if (!NativeBridge.isLoaded || _mode.value != EngineMode.DIFFUSION) {
             return@withContext false
         }
-        NativeBridge.nativeDiffusionSetSampler(request.samplerId)
+        NativeBridge.nativeDiffusionConfigure(
+            samplerId = request.samplerId,
+            cfgScale = request.cfgScale,
+            clipSkip = request.clipSkip,
+            negativePrompt = request.negativePrompt,
+            width = request.width,
+            height = request.height
+        )
         NativeBridge.nativeDiffusionRunEx(
             prompt = request.prompt,
             mode = request.mode,
@@ -258,16 +268,19 @@ class MnnInferenceEngine : InferenceEngine {
 
     companion object {
         fun probeModelConfig(configPath: String): ModelProbe {
-            val dir = File(configPath).parentFile ?: return ModelProbe(supportsThinking = true, allowReuseKv = true)
+            val dir = File(configPath).parentFile
+                ?: return ModelProbe(supportsThinking = true, allowReuseKv = true, allowKvCacheMmap = false)
             val cfgText = runCatching { File(dir, "config.json").readText() }.getOrDefault("")
             val llmCfgText = runCatching { File(dir, "llm_config.json").readText() }.getOrDefault("")
             val combined = "$cfgText\n$llmCfgText"
             val supportsThinking = combined.contains("enable_thinking")
             val isMixAttention = combined.contains("\"attention_type\"") && combined.contains("\"mix\"")
             val isGemma4 = combined.contains("\"gemma4\"")
+            // Disable kvcache_mmap on gemma4/mix and keep use_cached_mmap=false because tmp_path is fresh per load.
             return ModelProbe(
                 supportsThinking = supportsThinking,
-                allowReuseKv = !(isMixAttention || isGemma4)
+                allowReuseKv = !(isMixAttention || isGemma4),
+                allowKvCacheMmap = false
             )
         }
     }

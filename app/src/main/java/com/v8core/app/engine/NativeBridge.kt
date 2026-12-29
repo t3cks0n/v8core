@@ -65,6 +65,15 @@ object NativeBridge {
 
     external fun nativeDiffusionSetSampler(samplerId: Int)
 
+    external fun nativeDiffusionConfigure(
+        samplerId: Int,
+        cfgScale: Float,
+        clipSkip: Int,
+        negativePrompt: String,
+        width: Int,
+        height: Int
+    )
+
     external fun nativeDiffusionRun(
         prompt: String,
         outputPath: String,

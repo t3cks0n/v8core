@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +34,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Download
@@ -49,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,19 +88,18 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val STEP_PRESETS = listOf(1, 2, 4, 6, 8)
 private val BATCH_OPTIONS = listOf(1, 2, 3, 4)
+private val CLIP_SKIP_OPTIONS = listOf(1, 2, 3)
 private val MEMORY_MODES = listOf(
     MemoryMode.LOW_RAM to "Low RAM",
     MemoryMode.BALANCED to "Balanced",
     MemoryMode.FAST to "Fast"
 )
-private val SANA_RESOLUTIONS = listOf(
-    Triple(256, 256, "256"),
-    Triple(384, 384, "384"),
-    Triple(512, 512, "512"),
-    Triple(512, 768, "512×768"),
-    Triple(768, 512, "768×512")
+private val ASPECT_PRESETS = listOf(
+    Triple("1:1", 512, 512),
+    Triple("3:4", 384, 512),
+    Triple("4:3", 512, 384),
+    Triple("9:16", 384, 640)
 )
 private val PowerBg = Color(0xFF2B1619)
 private val PowerFg = Color(0xFFF87171)
@@ -109,12 +109,14 @@ fun DiffusionScreen(
     viewModel: DiffusionViewModel,
     engineMode: EngineMode,
     activeDiffusionModel: InstalledModel?,
+    imeVisible: Boolean,
     onUnload: () -> Unit,
     onOpenModelsTab: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     var showAdvanced by remember { mutableStateOf(false) }
+    var showNegative by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeDiffusionModel?.id) {
         viewModel.syncWithActiveModel(activeDiffusionModel)
@@ -131,7 +133,7 @@ fun DiffusionScreen(
     val isSana = state.modelType == DiffusionModelTypes.SANA
     val previewBitmap = state.previewBitmap
     val isLoaded = activeDiffusionModel != null
-    val resLabel = if (isSana) "${state.width}×${state.height}" else "512×512"
+    val resLabel = "${state.width}×${state.height}"
     val samplerLabel = DiffusionSampler.label(state.samplerId)
 
     Column(
@@ -204,11 +206,12 @@ fun DiffusionScreen(
             }
         }
 
-        // Scrollable studio content
+        // Scrollable studio content (imePadding keeps prompt flush above Gboard when bar hides)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -230,7 +233,7 @@ fun DiffusionScreen(
                 }
             }
 
-            // Studio Viewfinder / Generated Preview
+            // Minimalist OCD-free Canvas / Preview
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (previewBitmap == null || (state.isGenerating && state.progress < 100)) {
                     DiffusionCanvasPlaceholder(
@@ -246,7 +249,7 @@ fun DiffusionScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(206.dp)
+                            .height(184.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(ObsidianCard)
                             .border(0.5.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
@@ -331,233 +334,101 @@ fun DiffusionScreen(
                 }
             }
 
-            // Compact borderless prompt field
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ObsidianCardHigh, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                BasicTextField(
-                    value = state.prompt,
-                    onValueChange = viewModel::updatePrompt,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(AccentBlue),
-                    minLines = 3,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        if (state.prompt.isEmpty()) {
-                            Text(
-                                "Describe the image to generate...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        inner()
-                    }
-                )
-            }
-
-            // Sampler + Steps + Seed + Batch Card
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ObsidianCard,
-                border = BorderStroke(0.5.dp, ObsidianBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            // Compact borderless positive prompt (grows naturally from 1..4 lines)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianCardHigh, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    // Sampler row
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "Sampler",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            DiffusionSampler.all.forEach { (id, label) ->
-                                val selected = state.samplerId == id
-                                Surface(
-                                    onClick = { viewModel.updateSampler(id) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Steps row (1 / 2 / 4 / 6 / 8, slider 1..20)
-                    Row(
+                    BasicTextField(
+                        value = state.prompt,
+                        onValueChange = viewModel::updatePrompt,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(AccentBlue),
+                        minLines = 1,
+                        maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text("Steps", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
-                            Text(
-                                "${state.steps}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AccentBlue,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        STEP_PRESETS.forEach { preset ->
-                            val selected = state.steps == preset
-                            Surface(
-                                onClick = { viewModel.updateSteps(preset) },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                modifier = Modifier.height(26.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        "$preset",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    PrecisionSlider(
-                        value = state.steps.toFloat(),
-                        onValueChange = { viewModel.updateSteps(it.roundToInt().coerceIn(1, 20)) },
-                        valueRange = 1f..20f
-                    )
-
-                    // Seed row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .background(ObsidianCardHigh, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            BasicTextField(
-                                value = state.seedText,
-                                onValueChange = viewModel::updateSeedText,
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                textStyle = MaterialTheme.typography.labelSmall.copy(
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(AccentBlue),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Surface(
-                            onClick = { if (!state.lockSeed) viewModel.randomizeSeed() },
-                            shape = RoundedCornerShape(10.dp),
-                            color = ObsidianCardHigh,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Casino, contentDescription = "Random seed", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Surface(
-                            onClick = viewModel::toggleLockSeed,
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (state.lockSeed) AccentBlueDim else ObsidianCardHigh,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    if (state.lockSeed) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                                    contentDescription = "Lock seed",
-                                    tint = if (state.lockSeed) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
+                        decorationBox = { inner ->
+                            if (state.prompt.isEmpty()) {
+                                Text(
+                                    "Describe the image...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            inner()
+                        }
+                    )
+                }
+
+                // Collapsible Negative Prompt
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        onClick = { showNegative = !showNegative },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (showNegative || state.negativePrompt.isNotBlank()) AccentBlueDim else ObsidianCard,
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                if (showNegative) Icons.Rounded.ExpandLess else Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = if (showNegative || state.negativePrompt.isNotBlank()) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (showNegative) "Negative prompt" else "+ Negative prompt",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (showNegative || state.negativePrompt.isNotBlank()) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-
-                    // Batch & format row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                }
+                AnimatedVisibility(visible = showNegative) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ObsidianCard, RoundedCornerShape(10.dp))
+                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text("Batch", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        BATCH_OPTIONS.forEach { count ->
-                            val selected = state.batchCount == count
-                            Surface(
-                                onClick = { viewModel.updateBatchCount(count) },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                modifier = Modifier.height(26.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                        BasicTextField(
+                            value = state.negativePrompt,
+                            onValueChange = viewModel::updateNegativePrompt,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(AccentBlue),
+                            minLines = 1,
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (state.negativePrompt.isEmpty()) {
                                     Text(
-                                        "$count",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                        "blurry, watermark, distorted...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                inner()
                             }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        listOf("PNG", "JPG").forEach { fmt ->
-                            val selected = state.outputFormat == fmt
-                            Surface(
-                                onClick = { viewModel.updateOutputFormat(fmt) },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                modifier = Modifier.height(26.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        fmt,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
+                        )
                     }
                 }
             }
 
-            // Memory Mode 3-segment toggle
+            // Sampling Card (slider-only steps, CFG Scale, CLIP Skip)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = ObsidianCard,
@@ -565,26 +436,30 @@ fun DiffusionScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Memory Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        MEMORY_MODES.forEach { (code, label) ->
-                            val selected = state.memoryMode == code
+                        DiffusionSampler.all.forEach { (id, label) ->
+                            val selected = state.samplerId == id
                             Surface(
-                                onClick = { viewModel.updateMemoryMode(code) },
-                                shape = RoundedCornerShape(10.dp),
+                                onClick = { viewModel.updateSampler(id) },
+                                shape = RoundedCornerShape(8.dp),
                                 color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                modifier = Modifier.weight(1f).height(30.dp)
+                                modifier = Modifier.height(28.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text(
-                                        label,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
                                     )
@@ -592,27 +467,56 @@ fun DiffusionScreen(
                             }
                         }
                     }
-                    if (state.memoryMode == MemoryMode.FAST) {
-                        Text(
-                            text = "Fast keeps all modules in RAM (may hit 32-bit OOM).",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
 
-            // Pipeline / Capabilities Card
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ObsidianCard,
-                border = BorderStroke(0.5.dp, ObsidianBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                    // Pure PrecisionSlider for Steps (no quick buttons)
+                    SdSliderRow(
+                        label = "Steps",
+                        valueText = "${state.steps}",
+                        value = state.steps.toFloat(),
+                        range = 1f..20f,
+                        onValueChange = { viewModel.updateSteps(it.roundToInt().coerceIn(1, 20)) }
+                    )
+
+                    // CFG Scale PrecisionSlider
+                    SdSliderRow(
+                        label = "CFG Scale",
+                        valueText = String.format(Locale.US, "%.1f", state.cfgScale),
+                        value = state.cfgScale,
+                        range = 1.0f..15.0f,
+                        onValueChange = { viewModel.updateCfgScale(((it * 2f).roundToInt() / 2f).coerceIn(1.0f, 15.0f)) }
+                    )
+
+                    // CLIP Skip pills
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("CLIP Skip", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            CLIP_SKIP_OPTIONS.forEach { skip ->
+                                val selected = state.clipSkip == skip
+                                Surface(
+                                    onClick = { viewModel.updateClipSkip(skip) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) AccentBlueDim else ObsidianCardHigh,
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "$skip",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (isSana) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -669,76 +573,210 @@ fun DiffusionScreen(
                                 }
                             }
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SANA_RESOLUTIONS.forEach { (w, h, label) ->
+                    }
+                }
+            }
+
+            // Resolution Card (aspect presets + W/H PrecisionSliders)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianCard,
+                border = BorderStroke(0.5.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Resolution", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ASPECT_PRESETS.forEach { (label, w, h) ->
                                 val selected = state.width == w && state.height == h
                                 Surface(
                                     onClick = { viewModel.updateResolution(w, h) },
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                    modifier = Modifier.height(28.dp)
+                                    modifier = Modifier.height(26.dp)
                                 ) {
                                     Box(
-                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            label,
+                                            text = label,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
+                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    }
+
+                    SdSliderRow(
+                        label = "Width",
+                        valueText = "${state.width}",
+                        value = state.width.toFloat(),
+                        range = 256f..768f,
+                        onValueChange = { viewModel.updateResolution(((it / 64f).roundToInt() * 64).coerceIn(256, 768), state.height) }
+                    )
+                    SdSliderRow(
+                        label = "Height",
+                        valueText = "${state.height}",
+                        value = state.height.toFloat(),
+                        range = 256f..768f,
+                        onValueChange = { viewModel.updateResolution(state.width, ((it / 64f).roundToInt() * 64).coerceIn(256, 768)) }
+                    )
+
+                    if (!isSana) {
+                        Text(
+                            text = "Static SD 1.5 graphs lock to 512×512; dynamic/SANA uses exact W×H",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
+
+            // Seed / Batch / Memory Card
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianCard,
+                border = BorderStroke(0.5.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .background(ObsidianCardHigh, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Text("CFG (2x batch)", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = state.useCfg, onCheckedChange = viewModel::updateUseCfg)
+                            BasicTextField(
+                                value = state.seedText,
+                                onValueChange = viewModel::updateSeedText,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = MaterialTheme.typography.labelSmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(AccentBlue),
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
-                        if (state.useCfg) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("CFG Scale", style = MaterialTheme.typography.bodySmall)
-                                    Text(
-                                        String.format(Locale.US, "%.1f", state.cfgScale),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AccentBlue
-                                    )
-                                }
-                                PrecisionSlider(
-                                    value = state.cfgScale,
-                                    onValueChange = viewModel::updateCfgScale,
-                                    valueRange = 1.0f..12.0f
+                        Surface(
+                            onClick = { if (!state.lockSeed) viewModel.randomizeSeed() },
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianCardHigh,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Casino, contentDescription = "Random seed", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Surface(
+                            onClick = viewModel::toggleLockSeed,
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (state.lockSeed) AccentBlueDim else ObsidianCardHigh,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    if (state.lockSeed) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                    contentDescription = "Lock seed",
+                                    tint = if (state.lockSeed) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
-                    } else {
-                        val label = DiffusionModelTypes.label(state.modelType)
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = ObsidianCardHigh,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "512×512 · Native $label · $samplerLabel",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text("Batch", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        BATCH_OPTIONS.forEach { count ->
+                            val selected = state.batchCount == count
+                            Surface(
+                                onClick = { viewModel.updateBatchCount(count) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) AccentBlueDim else ObsidianCardHigh,
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "$count",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        listOf("PNG", "JPG").forEach { fmt ->
+                            val selected = state.outputFormat == fmt
+                            Surface(
+                                onClick = { viewModel.updateOutputFormat(fmt) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) AccentBlueDim else ObsidianCardHigh,
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        fmt,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MEMORY_MODES.forEach { (code, label) ->
+                            val selected = state.memoryMode == code
+                            Surface(
+                                onClick = { viewModel.updateMemoryMode(code) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) AccentBlueDim else ObsidianCardHigh,
+                                modifier = Modifier.weight(1f).height(30.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -805,52 +843,86 @@ fun DiffusionScreen(
             }
         }
 
-        // Pinned compact bottom Generate bar
-        Surface(
-            color = ObsidianNav,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (state.isGenerating) {
-                        Text(
-                            text = state.progressLabel.ifBlank { "${state.progress}%" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AccentBlue,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Button(
-                        onClick = viewModel::generate,
-                        enabled = !state.isGenerating,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentBlue,
-                            contentColor = Color(0xFF081426)
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(42.dp)
+        // Pinned compact bottom Generate bar (hidden while keyboard is open to avoid wasted gap)
+        if (!imeVisible) {
+            Surface(
+                color = ObsidianNav,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = when {
-                                state.isGenerating -> "Generating..."
-                                state.batchCount > 1 -> "Generate ${state.batchCount}"
-                                else -> "Generate"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1
-                        )
+                        if (state.isGenerating) {
+                            Text(
+                                text = state.progressLabel.ifBlank { "${state.progress}%" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = viewModel::generate,
+                            enabled = !state.isGenerating,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentBlue,
+                                contentColor = Color(0xFF081426)
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    state.isGenerating -> "Generating..."
+                                    state.batchCount > 1 -> "Generate ${state.batchCount}"
+                                    else -> "Generate"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SdSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, style = MaterialTheme.typography.bodySmall)
+            Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
+                Text(
+                    text = valueText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AccentBlue,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        PrecisionSlider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range
+        )
     }
 }

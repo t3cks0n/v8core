@@ -299,12 +299,18 @@ Java_com_v8core_app_engine_NativeBridge_nativeLoadLlm(
         }
     }
     if (!llm->load()) {
-        LOGE("nativeLoadLlm: load() failed");
+        const std::string llmLog = llm->getLog();
+        LOGE("nativeLoadLlm: load() failed for %s | log=%s", configPath.c_str(), llmLog.c_str());
         MNN::Transformer::Llm::destroy(llm);
         return JNI_FALSE;
     }
     g_llm = llm;
-    LOGI("nativeLoadLlm: loaded %s", configPath.c_str());
+    const std::string dumped = llm->dump_config();
+    LOGI("nativeLoadLlm: loaded %s | cfg=%.500s", configPath.c_str(), dumped.c_str());
+    const std::string llmLog = llm->getLog();
+    if (!llmLog.empty()) {
+        LOGI("nativeLoadLlm: log=%.500s", llmLog.c_str());
+    }
     return JNI_TRUE;
 }
 
@@ -406,6 +412,25 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
     } else if (ctx->status == MNN::Transformer::LlmStatus::MAX_TOKENS_FINISHED) {
         stopReason = 1L;
     }
+    std::string tokPreview;
+    const size_t nPreview = ctx->output_tokens.size() < 3 ? ctx->output_tokens.size() : 3;
+    for (size_t i = 0; i < nPreview; ++i) {
+        const int tid = ctx->output_tokens[i];
+        const std::string dec = g_llm->tokenizer_decode(tid);
+        tokPreview += std::to_string(tid) + "(\"" + dec + "\") ";
+    }
+    LOGI("nativeLlmGenerate: status=%d stop=%lld prompt=%d gen=%d prefillUs=%lld decodeUs=%lld toks=[%s]",
+         static_cast<int>(ctx->status),
+         static_cast<long long>(stopReason),
+         ctx->prompt_len,
+         ctx->gen_seq_len,
+         static_cast<long long>(ctx->prefill_us),
+         static_cast<long long>(ctx->decode_us),
+         tokPreview.c_str());
+    const std::string llmLog = g_llm->getLog();
+    if (!llmLog.empty()) {
+        LOGE("nativeLlmGenerate: llmLog=%.500s", llmLog.c_str());
+    }
     return makeStatsArray(
         env,
         static_cast<jlong>(ctx->prompt_len),
@@ -464,6 +489,26 @@ Java_com_v8core_app_engine_NativeBridge_nativeDiffusionSetSampler(
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     if (g_diffusion) {
         g_diffusion->setSampler(static_cast<int>(samplerId));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_v8core_app_engine_NativeBridge_nativeDiffusionConfigure(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jint samplerId,
+    jfloat cfgScale,
+    jint clipSkip,
+    jstring jNegativePrompt,
+    jint width,
+    jint height) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    if (g_diffusion) {
+        g_diffusion->setSampler(static_cast<int>(samplerId));
+        g_diffusion->setCfgScale(static_cast<float>(cfgScale));
+        g_diffusion->setClipSkip(static_cast<int>(clipSkip));
+        g_diffusion->setNegativePrompt(jstringToStdString(env, jNegativePrompt));
+        g_diffusion->setResolution(static_cast<int>(width), static_cast<int>(height));
     }
 }
 

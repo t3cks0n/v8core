@@ -22,7 +22,8 @@ data class ModelValidationResult(
     val summary: String,
     val autoDiffusionType: Int? = null,
     val supportsImg2Img: Boolean = false,
-    val metadataSummary: String = ""
+    val metadataSummary: String = "",
+    val backendTag: String = "MNN"
 )
 
 data class DiscoveredModel(
@@ -35,6 +36,13 @@ data class DiscoveredModel(
 
 object ModelValidator {
     private const val BYTES_PER_MB = 1024f * 1024f
+    private const val MIN_GGUF_BYTES = 5L * 1024L * 1024L
+    private val GGUF_IMAGE_KEYWORDS = listOf(
+        "sd15", "sdxl", "flux", "lcm", "unet", "diffusion", "dreamshaper",
+        "realistic", "pony", "animagine", "juggernaut", "chroma", "z-image",
+        "qwen-image", "hassaku", "sd-"
+    )
+    private val GGUF_IMAGE_DIRS = setOf("diffusion", "sd", "image", "images", "imagemodels")
     private val LLM_MODEL_REGEX = Regex(""""llm_model"\s*:\s*"([^"]+)"""")
     private val QUANT_BIT_REGEX = Regex(""""quant_bit"\s*:\s*(\d+)""")
     private val PRECISION_REGEX = Regex(""""precision"\s*:\s*"([^"]+)"""")
@@ -75,10 +83,46 @@ object ModelValidator {
             }
         }
         if (depth == maxDepth) return
-        val children = dir.listFiles { f -> f.isDirectory } ?: return
+        val children = dir.listFiles() ?: return
         for (child in children) {
-            scanRecursive(root, child, depth + 1, maxDepth, out)
+            if (child.isDirectory) {
+                scanRecursive(root, child, depth + 1, maxDepth, out)
+            } else if (child.isFile &&
+                child.name.endsWith(".gguf", ignoreCase = true) &&
+                child.length() >= MIN_GGUF_BYTES &&
+                !child.name.startsWith(".")
+            ) {
+                out.add(buildGgufModel(root, child))
+            }
         }
+    }
+
+    private fun buildGgufModel(root: File, file: File): DiscoveredModel {
+        val lowerName = file.name.lowercase()
+        val parentName = file.parentFile?.name?.lowercase().orEmpty()
+        val fullPathLower = file.absolutePath.lowercase()
+        val isDiffusion = parentName in GGUF_IMAGE_DIRS ||
+            GGUF_IMAGE_KEYWORDS.any { kw -> lowerName.contains(kw) || fullPathLower.contains("/$kw") } ||
+            Regex("(^|[^a-z0-9])sd([^a-z0-9]|$)").containsMatchIn(lowerName)
+        val kind = if (isDiffusion) ModelKind.DIFFUSION else ModelKind.LLM
+        val pendingMsg = if (isDiffusion) "sd.cpp backend pending" else "llama.cpp backend pending"
+        val sizeBytes = file.length()
+        return DiscoveredModel(
+            name = file.nameWithoutExtension,
+            relativeGroup = computeRelativeGroup(root, file),
+            kind = kind,
+            path = file.absolutePath,
+            validation = ModelValidationResult(
+                isValid = false,
+                sizeBytes = sizeBytes,
+                sizeMb = sizeBytes / BYTES_PER_MB,
+                missingFiles = emptyList(),
+                mnnFileCount = 0,
+                summary = pendingMsg,
+                metadataSummary = pendingMsg,
+                backendTag = "GGUF"
+            )
+        )
     }
 
     private fun detectModelAt(root: File, dir: File): DiscoveredModel? {

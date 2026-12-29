@@ -122,7 +122,11 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(state.sessions, key = { it.id }) { session ->
+                    items(
+                        items = state.sessions,
+                        key = { it.id },
+                        contentType = { "drawer_session" }
+                    ) { session ->
                         NavigationDrawerItem(
                             label = {
                                 Text(
@@ -327,7 +331,11 @@ fun ChatScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(state.activeSession.messages, key = { it.id }) { message ->
+                        items(
+                            items = state.activeSession.messages,
+                            key = { it.id },
+                            contentType = { it.role }
+                        ) { message ->
                             val isActiveStreamingThinking = state.isGenerating &&
                                 state.isThinkingActive &&
                                 message.id == state.activeSession.messages.lastOrNull()?.id

@@ -2,11 +2,16 @@ package com.v8core.app.ui.diffusion
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.v8core.app.data.ModelRepository
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.InferenceEngine
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,7 +35,9 @@ data class DiffusionUiState(
     val progress: Int = 0,
     val elapsedSeconds: Int = 0,
     val latestImagePath: String? = null,
+    val previewBitmap: ImageBitmap? = null,
     val historyImages: List<String> = emptyList(),
+    val thumbnails: Map<String, ImageBitmap> = emptyMap(),
     val statusMessage: String? = null
 )
 
@@ -38,11 +45,14 @@ class DiffusionViewModel(
     private val engine: InferenceEngine,
     private val modelRepository: ModelRepository,
     private val scope: CoroutineScope,
-    private val onBusyChanged: (Boolean) -> Unit = {}
+    private val onBusyChanged: (Boolean) -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val _uiState = MutableStateFlow(DiffusionUiState())
     val uiState: StateFlow<DiffusionUiState> = _uiState.asStateFlow()
 
+    private val previewCache = LruCache<String, ImageBitmap>(2)
+    private val thumbnailCache = LruCache<String, ImageBitmap>(24)
     private var timerJob: Job? = null
 
     init {
@@ -55,15 +65,60 @@ class DiffusionViewModel(
     fun randomizeSeed() = _uiState.update { it.copy(seedText = Random.nextInt(1, Int.MAX_VALUE).toString()) }
     fun updateMemoryMode(mode: Int) = _uiState.update { it.copy(memoryMode = mode.coerceIn(0, 1)) }
     fun updateModelType(type: Int) = _uiState.update { it.copy(modelType = type.coerceIn(0, 2)) }
-    fun selectHistoryImage(path: String) = _uiState.update { it.copy(latestImagePath = path) }
+
+    fun selectHistoryImage(path: String) {
+        val cached = previewCache.get(path)
+        _uiState.update { it.copy(latestImagePath = path, previewBitmap = cached ?: it.previewBitmap) }
+        if (cached == null) {
+            scope.launch(ioDispatcher) {
+                val decoded = decodeSampledBitmap(path, MAX_PREVIEW_PX)
+                if (decoded != null) {
+                    previewCache.put(path, decoded)
+                    _uiState.update { state ->
+                        if (state.latestImagePath == path) state.copy(previewBitmap = decoded) else state
+                    }
+                }
+            }
+        }
+    }
+
+    fun ensureThumbnail(path: String) {
+        if (thumbnailCache.get(path) != null || _uiState.value.thumbnails.containsKey(path)) return
+        scope.launch(ioDispatcher) {
+            val decoded = decodeSampledBitmap(path, MAX_THUMB_PX) ?: return@launch
+            thumbnailCache.put(path, decoded)
+            _uiState.update { state ->
+                if (state.thumbnails.containsKey(path)) state
+                else state.copy(thumbnails = state.thumbnails + (path to decoded))
+            }
+        }
+    }
 
     fun refreshHistory() {
-        val paths = modelRepository.listGeneratedImages().map { it.absolutePath }
-        _uiState.update { state ->
-            state.copy(
-                historyImages = paths,
-                latestImagePath = state.latestImagePath ?: paths.firstOrNull()
-            )
+        scope.launch(ioDispatcher) {
+            val paths = modelRepository.listGeneratedImages().map { it.absolutePath }
+            val targetPath = _uiState.value.latestImagePath ?: paths.firstOrNull()
+            val preview = targetPath?.let { path ->
+                previewCache.get(path) ?: decodeSampledBitmap(path, MAX_PREVIEW_PX)?.also {
+                    previewCache.put(path, it)
+                }
+            }
+            val thumbs = buildMap<String, ImageBitmap> {
+                for (path in paths.take(12)) {
+                    val bmp = thumbnailCache.get(path) ?: decodeSampledBitmap(path, MAX_THUMB_PX)?.also {
+                        thumbnailCache.put(path, it)
+                    }
+                    if (bmp != null) put(path, bmp)
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    historyImages = paths,
+                    latestImagePath = targetPath,
+                    previewBitmap = preview ?: state.previewBitmap,
+                    thumbnails = state.thumbnails + thumbs
+                )
+            }
         }
     }
 
@@ -114,9 +169,14 @@ class DiffusionViewModel(
                     }
                 )
                 if (ok && outFile.exists()) {
+                    val path = outFile.absolutePath
+                    val preview = withContext(ioDispatcher) {
+                        decodeSampledBitmap(path, MAX_PREVIEW_PX)?.also { previewCache.put(path, it) }
+                    }
                     _uiState.update {
                         it.copy(
-                            latestImagePath = outFile.absolutePath,
+                            latestImagePath = path,
+                            previewBitmap = preview ?: it.previewBitmap,
                             progress = 100,
                             statusMessage = "Saved preview: ${outFile.name}"
                         )
@@ -138,7 +198,7 @@ class DiffusionViewModel(
         val file = File(path)
         if (!file.exists()) return
 
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             val saved = runCatching {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
@@ -169,5 +229,35 @@ class DiffusionViewModel(
                 }
             }
         }
+    }
+
+    private fun decodeSampledBitmap(path: String, maxDimensionPx: Int): ImageBitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(
+                    rawWidth = bounds.outWidth,
+                    rawHeight = bounds.outHeight,
+                    maxDim = maxDimensionPx
+                )
+            }
+            BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    private fun calculateInSampleSize(rawWidth: Int, rawHeight: Int, maxDim: Int): Int {
+        var inSampleSize = 1
+        val largest = maxOf(rawWidth, rawHeight)
+        while ((largest / inSampleSize) > maxDim) {
+            inSampleSize *= 2
+        }
+        return inSampleSize
+    }
+
+    private companion object {
+        const val MAX_PREVIEW_PX = 1024
+        const val MAX_THUMB_PX = 192
     }
 }

@@ -8,7 +8,9 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.InferenceEngine
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.RuntimeConfig
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,26 +34,30 @@ class ChatViewModel(
     private val chatStore: ChatStore,
     private val scope: CoroutineScope,
     private val configProvider: () -> RuntimeConfig = { RuntimeConfig() },
-    private val onBusyChanged: (Boolean) -> Unit = {}
+    private val onBusyChanged: (Boolean) -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
-    private val _uiState = MutableStateFlow(ChatUiState())
+    private val _uiState = MutableStateFlow(
+        ChatSession().let { fresh ->
+            ChatUiState(sessions = listOf(fresh), activeSession = fresh)
+        }
+    )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var generationJob: Job? = null
 
     init {
-        val existing = chatStore.listSessions()
-        if (existing.isNotEmpty()) {
-            _uiState.value = ChatUiState(
-                sessions = existing,
-                activeSession = existing.first()
-            )
-        } else {
-            val fresh = ChatSession()
-            _uiState.value = ChatUiState(
-                sessions = listOf(fresh),
-                activeSession = fresh
-            )
+        scope.launch(ioDispatcher) {
+            val existing = chatStore.listSessions()
+            if (existing.isNotEmpty()) {
+                _uiState.update { state ->
+                    if (state.isGenerating || state.activeSession.messages.isNotEmpty()) {
+                        state.copy(sessions = (state.sessions + existing).distinctBy { it.id }.sortedByDescending { it.updatedAt })
+                    } else {
+                        state.copy(sessions = existing, activeSession = existing.first())
+                    }
+                }
+            }
         }
     }
 

@@ -128,7 +128,7 @@ fun ModelsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            item(key = "active_engine", contentType = "status_card") {
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = if (engineMode == EngineMode.IDLE) {
@@ -166,7 +166,7 @@ fun ModelsScreen(
                 }
             }
 
-            item {
+            item(key = "actions", contentType = "actions") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -221,7 +221,7 @@ fun ModelsScreen(
                 }
             }
 
-            item {
+            item(key = "adb_path", contentType = "adb_path") {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -245,7 +245,7 @@ fun ModelsScreen(
                 }
             }
 
-            item {
+            item(key = "filters", contentType = "filters") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ModelFilter.entries.forEach { f ->
                         FilterChip(
@@ -267,7 +267,11 @@ fun ModelsScreen(
                     )
                 }
             } else {
-                items(state.filteredModels, key = { it.id }) { model ->
+                items(
+                    items = state.filteredModels,
+                    key = { it.id },
+                    contentType = { it.kind.name }
+                ) { model ->
                     ModelItemCard(
                         model = model,
                         isActive = activeModel?.id == model.id,

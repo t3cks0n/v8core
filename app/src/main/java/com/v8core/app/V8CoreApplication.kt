@@ -10,6 +10,7 @@ import com.v8core.app.data.ModelRepository
 import com.v8core.app.data.SettingsRepository
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MnnInferenceEngine
+import com.v8core.app.engine.NativeBridge
 import com.v8core.app.engine.RuntimeConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,10 @@ class V8CoreApplication : Application() {
     lateinit var chatRepository: ChatRepository
         private set
 
+    @Volatile
+    var latestConfig: RuntimeConfig = RuntimeConfig()
+        private set
+
     private val _activeModel = MutableStateFlow<InstalledModel?>(null)
     val activeModel: StateFlow<InstalledModel?> = _activeModel.asStateFlow()
 
@@ -47,7 +52,17 @@ class V8CoreApplication : Application() {
         settingsRepository = SettingsRepository(this)
         modelRepository = ModelRepository(this)
         chatRepository = ChatRepository(this)
-        modelRepository.ensureDirectories()
+
+        appScope.launch {
+            modelRepository.ensureDirectories()
+            // Warm native bridge off the main thread so launch stays instant.
+            Log.i(TAG, "NativeBridge warm-check: loaded=${NativeBridge.isLoaded} err=${NativeBridge.loadError}")
+        }
+        appScope.launch {
+            settingsRepository.configFlow.collect { cfg ->
+                latestConfig = cfg
+            }
+        }
     }
 
     fun setBusy(busy: Boolean) {
@@ -64,6 +79,7 @@ class V8CoreApplication : Application() {
         _isBusy.value = true
         return try {
             val cfg = overrideConfig ?: settingsRepository.configFlow.first()
+            latestConfig = cfg
             val ok = when (model.kind) {
                 ModelKind.LLM -> engine.loadLlm(model.configPath, cfg)
                 ModelKind.DIFFUSION -> engine.loadDiffusion(

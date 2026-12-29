@@ -2,15 +2,21 @@ package com.v8core.app.ui.diffusion
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelRepository
+import com.v8core.app.engine.DiffusionModelTypes
+import com.v8core.app.engine.DiffusionRunRequest
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.InferenceEngine
+import com.v8core.app.engine.MemoryMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,16 +29,28 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.random.Random
 
 data class DiffusionUiState(
     val prompt: String = "",
     val steps: Int = 6,
     val seedText: String = "-1",
-    val memoryMode: Int = 0,
-    val modelType: Int = 0,
+    val lockSeed: Boolean = false,
+    val batchCount: Int = 1,
+    val outputFormat: String = "PNG",
+    val memoryMode: Int = MemoryMode.LOW_RAM,
+    val modelType: Int = DiffusionModelTypes.SD_1_5,
+    val mode: String = "text2img",
+    val inputImagePath: String = "",
+    val supportsImg2Img: Boolean = false,
+    val width: Int = 512,
+    val height: Int = 512,
+    val useCfg: Boolean = false,
+    val cfgScale: Float = 4.5f,
     val isGenerating: Boolean = false,
     val progress: Int = 0,
+    val progressLabel: String = "",
     val elapsedSeconds: Int = 0,
     val latestImagePath: String? = null,
     val previewBitmap: ImageBitmap? = null,
@@ -46,6 +64,7 @@ class DiffusionViewModel(
     private val modelRepository: ModelRepository,
     private val scope: CoroutineScope,
     private val onBusyChanged: (Boolean) -> Unit = {},
+    private val onMemoryModeChanged: (Int) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val _uiState = MutableStateFlow(DiffusionUiState())
@@ -59,12 +78,53 @@ class DiffusionViewModel(
         refreshHistory()
     }
 
+    fun syncWithActiveModel(model: InstalledModel?) {
+        if (model == null) return
+        val detectedType = model.autoDiffusionType ?: _uiState.value.modelType
+        _uiState.update { state ->
+            state.copy(
+                modelType = detectedType,
+                supportsImg2Img = model.supportsImg2Img,
+                mode = if (detectedType == DiffusionModelTypes.SANA && model.supportsImg2Img) state.mode else "text2img"
+            )
+        }
+    }
+
     fun updatePrompt(value: String) = _uiState.update { it.copy(prompt = value, statusMessage = null) }
-    fun updateSteps(value: Int) = _uiState.update { it.copy(steps = value.coerceIn(1, 30)) }
+    fun updateSteps(value: Int) = _uiState.update { it.copy(steps = value.coerceIn(1, 50)) }
     fun updateSeedText(value: String) = _uiState.update { it.copy(seedText = value) }
-    fun randomizeSeed() = _uiState.update { it.copy(seedText = Random.nextInt(1, Int.MAX_VALUE).toString()) }
-    fun updateMemoryMode(mode: Int) = _uiState.update { it.copy(memoryMode = mode.coerceIn(0, 1)) }
-    fun updateModelType(type: Int) = _uiState.update { it.copy(modelType = type.coerceIn(0, 2)) }
+    fun toggleLockSeed() = _uiState.update { it.copy(lockSeed = !it.lockSeed) }
+    fun randomizeSeed() = _uiState.update {
+        if (it.lockSeed) it else it.copy(seedText = Random.nextInt(1, Int.MAX_VALUE).toString())
+    }
+    fun updateBatchCount(count: Int) = _uiState.update { it.copy(batchCount = count.coerceIn(1, 4)) }
+    fun updateOutputFormat(fmt: String) = _uiState.update { it.copy(outputFormat = if (fmt == "JPG") "JPG" else "PNG") }
+    fun updateMemoryMode(mode: Int) {
+        val valid = if (mode == MemoryMode.BALANCED || mode == MemoryMode.FAST) mode else MemoryMode.LOW_RAM
+        _uiState.update { it.copy(memoryMode = valid) }
+        onMemoryModeChanged(valid)
+    }
+    fun updateModelType(type: Int) = _uiState.update {
+        val valid = type.coerceIn(0, 2)
+        it.copy(
+            modelType = valid,
+            mode = if (valid == DiffusionModelTypes.SANA && it.supportsImg2Img) it.mode else "text2img"
+        )
+    }
+    fun updateMode(mode: String) = _uiState.update { it.copy(mode = if (mode == "img2img") "img2img" else "text2img") }
+    fun updateResolution(width: Int, height: Int) = _uiState.update { it.copy(width = width, height = height) }
+    fun updateUseCfg(useCfg: Boolean) = _uiState.update { it.copy(useCfg = useCfg) }
+    fun updateCfgScale(scale: Float) = _uiState.update { it.copy(cfgScale = scale.coerceIn(1.0f, 12.0f)) }
+
+    fun attachInputImage(uri: Uri) {
+        scope.launch(ioDispatcher) {
+            val cachedPath = modelRepository.copyUriToCacheFile(uri, prefix = "sd_ref")
+            _uiState.update {
+                if (cachedPath != null) it.copy(inputImagePath = cachedPath, mode = "img2img", statusMessage = "Reference image ready")
+                else it.copy(statusMessage = "Failed to load reference image")
+            }
+        }
+    }
 
     fun selectHistoryImage(path: String) {
         val cached = previewCache.get(path)
@@ -97,7 +157,7 @@ class DiffusionViewModel(
     fun refreshHistory() {
         scope.launch(ioDispatcher) {
             val paths = modelRepository.listGeneratedImages().map { it.absolutePath }
-            val targetPath = _uiState.value.latestImagePath ?: paths.firstOrNull()
+            val targetPath = _uiState.value.latestImagePath?.takeIf { File(it).exists() } ?: paths.firstOrNull()
             val preview = targetPath?.let { path ->
                 previewCache.get(path) ?: decodeSampledBitmap(path, MAX_PREVIEW_PX)?.also {
                     previewCache.put(path, it)
@@ -134,16 +194,22 @@ class DiffusionViewModel(
             _uiState.update { it.copy(statusMessage = "Load a Diffusion model in the Models tab first.") }
             return
         }
+        if (snapshot.mode == "img2img" && snapshot.inputImagePath.isBlank()) {
+            _uiState.update { it.copy(statusMessage = "Pick a reference image for img2img mode.") }
+            return
+        }
 
-        val seed = snapshot.seedText.trim().toIntOrNull() ?: -1
-        val outFile = File(modelRepository.outputsDir, "sd_${System.currentTimeMillis()}.png")
+        val baseSeed = snapshot.seedText.trim().toIntOrNull() ?: -1
+        val resolvedBaseSeed = if (baseSeed < 0) Random.nextInt(1, Int.MAX_VALUE) else baseSeed
+        val batch = snapshot.batchCount.coerceIn(1, 4)
 
         _uiState.update {
             it.copy(
                 isGenerating = true,
                 progress = 0,
+                progressLabel = "Image 1/$batch · 0%",
                 elapsedSeconds = 0,
-                statusMessage = "Generating..."
+                statusMessage = "Generating $batch image(s)..."
             )
         }
         onBusyChanged(true)
@@ -158,32 +224,80 @@ class DiffusionViewModel(
         }
 
         scope.launch {
+            var succeeded = 0
             try {
-                val ok = engine.runDiffusion(
-                    prompt = prompt,
-                    outputPath = outFile.absolutePath,
-                    steps = snapshot.steps,
-                    seed = seed,
-                    onProgress = { pct ->
-                        _uiState.update { it.copy(progress = pct.coerceIn(0, 100)) }
+                for (i in 0 until batch) {
+                    val currentSeed = if (snapshot.lockSeed) {
+                        resolvedBaseSeed
+                    } else {
+                        ((resolvedBaseSeed.toLong() + i) % Int.MAX_VALUE).toInt()
                     }
-                )
-                if (ok && outFile.exists()) {
-                    val path = outFile.absolutePath
-                    val preview = withContext(ioDispatcher) {
-                        decodeSampledBitmap(path, MAX_PREVIEW_PX)?.also { previewCache.put(path, it) }
-                    }
+                    val ts = System.currentTimeMillis()
+                    val tempPng = File(modelRepository.outputsDir, "sd_${ts}_$i.png")
+
                     _uiState.update {
                         it.copy(
-                            latestImagePath = path,
-                            previewBitmap = preview ?: it.previewBitmap,
-                            progress = 100,
-                            statusMessage = "Saved preview: ${outFile.name}"
+                            progress = 0,
+                            progressLabel = "Image ${i + 1}/$batch · 0%"
                         )
                     }
-                    refreshHistory()
-                } else {
-                    _uiState.update { it.copy(statusMessage = "Diffusion run failed.") }
+
+                    val request = DiffusionRunRequest(
+                        prompt = prompt,
+                        mode = snapshot.mode,
+                        inputImagePath = if (snapshot.mode == "img2img") snapshot.inputImagePath else "",
+                        outputPath = tempPng.absolutePath,
+                        width = if (snapshot.modelType == DiffusionModelTypes.SANA) snapshot.width else 512,
+                        height = if (snapshot.modelType == DiffusionModelTypes.SANA) snapshot.height else 512,
+                        steps = snapshot.steps,
+                        seed = currentSeed,
+                        useCfg = snapshot.modelType == DiffusionModelTypes.SANA && snapshot.useCfg,
+                        cfgScale = snapshot.cfgScale,
+                        batchCount = batch,
+                        outputFormat = snapshot.outputFormat
+                    )
+
+                    val ok = engine.runDiffusion(request) { pct ->
+                        val clamped = pct.coerceIn(0, 100)
+                        _uiState.update {
+                            it.copy(
+                                progress = clamped,
+                                progressLabel = "Image ${i + 1}/$batch · $clamped%"
+                            )
+                        }
+                    }
+
+                    if (ok && tempPng.exists()) {
+                        val finalFile = withContext(ioDispatcher) {
+                            if (snapshot.outputFormat == "JPG") {
+                                convertPngToJpg(tempPng) ?: tempPng
+                            } else {
+                                tempPng
+                            }
+                        }
+                        val path = finalFile.absolutePath
+                        val preview = withContext(ioDispatcher) {
+                            decodeSampledBitmap(path, MAX_PREVIEW_PX)?.also { previewCache.put(path, it) }
+                        }
+                        val thumb = withContext(ioDispatcher) {
+                            decodeSampledBitmap(path, MAX_THUMB_PX)?.also { thumbnailCache.put(path, it) }
+                        }
+                        succeeded++
+                        _uiState.update { state ->
+                            state.copy(
+                                latestImagePath = path,
+                                previewBitmap = preview ?: state.previewBitmap,
+                                historyImages = listOf(path) + state.historyImages.filterNot { p -> p == path },
+                                thumbnails = if (thumb != null) state.thumbnails + (path to thumb) else state.thumbnails,
+                                progress = 100,
+                                progressLabel = "Image ${i + 1}/$batch · 100%",
+                                statusMessage = "Saved $succeeded/$batch: ${finalFile.name}"
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(statusMessage = "Image ${i + 1}/$batch failed.") }
+                        break
+                    }
                 }
             } finally {
                 timerJob?.cancel()
@@ -197,12 +311,14 @@ class DiffusionViewModel(
         val path = _uiState.value.latestImagePath ?: return
         val file = File(path)
         if (!file.exists()) return
+        val isJpg = file.extension.equals("jpg", ignoreCase = true) || file.extension.equals("jpeg", ignoreCase = true)
+        val mime = if (isJpg) "image/jpeg" else "image/png"
 
         scope.launch(ioDispatcher) {
             val saved = runCatching {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
                     put(
                         MediaStore.Images.Media.RELATIVE_PATH,
                         "${Environment.DIRECTORY_PICTURES}/v8core"
@@ -229,6 +345,19 @@ class DiffusionViewModel(
                 }
             }
         }
+    }
+
+    private fun convertPngToJpg(pngFile: File): File? {
+        return runCatching {
+            val bmp = BitmapFactory.decodeFile(pngFile.absolutePath) ?: return@runCatching null
+            val jpgFile = File(pngFile.parentFile, pngFile.nameWithoutExtension + ".jpg")
+            FileOutputStream(jpgFile).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            bmp.recycle()
+            pngFile.delete()
+            jpgFile
+        }.getOrNull()
     }
 
     private fun decodeSampledBitmap(path: String, maxDimensionPx: Int): ImageBitmap? {

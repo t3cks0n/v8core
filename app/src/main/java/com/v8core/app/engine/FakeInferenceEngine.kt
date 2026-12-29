@@ -98,14 +98,11 @@ class FakeInferenceEngine(
     }
 
     override suspend fun runDiffusion(
-        prompt: String,
-        outputPath: String,
-        steps: Int,
-        seed: Int,
+        request: DiffusionRunRequest,
         onProgress: (Int) -> Unit
     ): Boolean {
         if (_mode.value != EngineMode.DIFFUSION) return false
-        val total = steps.coerceAtLeast(1)
+        val total = request.steps.coerceAtLeast(1)
         for (i in 1..total) {
             if (chunkDelayMs > 0L) delay(chunkDelayMs)
             onProgress((i * 100) / total)

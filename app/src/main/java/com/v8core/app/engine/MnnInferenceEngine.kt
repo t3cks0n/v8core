@@ -122,20 +122,23 @@ class MnnInferenceEngine : InferenceEngine {
     }
 
     override suspend fun runDiffusion(
-        prompt: String,
-        outputPath: String,
-        steps: Int,
-        seed: Int,
+        request: DiffusionRunRequest,
         onProgress: (Int) -> Unit
     ): Boolean = withContext(nativeDispatcher) {
         if (!NativeBridge.isLoaded || _mode.value != EngineMode.DIFFUSION) {
             return@withContext false
         }
-        NativeBridge.nativeDiffusionRun(
-            prompt = prompt,
-            outputPath = outputPath,
-            steps = steps,
-            seed = seed,
+        NativeBridge.nativeDiffusionRunEx(
+            prompt = request.prompt,
+            mode = request.mode,
+            inputImagePath = request.inputImagePath,
+            outputPath = request.outputPath,
+            width = request.width,
+            height = request.height,
+            steps = request.steps,
+            seed = request.seed,
+            useCfg = request.useCfg,
+            cfgScale = request.cfgScale,
             callback = DiffusionProgressCallback { progress ->
                 onProgress(progress)
             }

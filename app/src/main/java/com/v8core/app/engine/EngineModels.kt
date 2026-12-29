@@ -2,6 +2,47 @@ package com.v8core.app.engine
 
 import java.util.Locale
 
+object MemoryMode {
+    const val LOW_RAM = 0
+    const val BALANCED = 2
+    const val FAST = 1
+
+    fun label(mode: Int): String = when (mode) {
+        LOW_RAM -> "Low RAM"
+        BALANCED -> "Balanced"
+        FAST -> "Fast"
+        else -> "Low RAM"
+    }
+}
+
+object DiffusionModelTypes {
+    const val SD_1_5 = 0
+    const val TAIYI = 1
+    const val SANA = 2
+
+    fun label(type: Int): String = when (type) {
+        SD_1_5 -> "SD 1.5"
+        TAIYI -> "Taiyi"
+        SANA -> "SANA"
+        else -> "SD 1.5"
+    }
+}
+
+data class DiffusionRunRequest(
+    val prompt: String,
+    val mode: String = "text2img",
+    val inputImagePath: String = "",
+    val outputPath: String,
+    val width: Int = 512,
+    val height: Int = 512,
+    val steps: Int = 6,
+    val seed: Int = -1,
+    val useCfg: Boolean = false,
+    val cfgScale: Float = 4.5f,
+    val batchCount: Int = 1,
+    val outputFormat: String = "PNG"
+)
+
 data class RuntimeConfig(
     val threads: Int = 4,
     val useMmap: Boolean = true,
@@ -9,9 +50,9 @@ data class RuntimeConfig(
     val temperature: Float = 0.7f,
     val topP: Float = 0.9f,
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
-    val diffusionMemoryMode: Int = 0,
+    val diffusionMemoryMode: Int = MemoryMode.LOW_RAM,
     val diffusionSteps: Int = 6,
-    val diffusionModelType: Int = 0
+    val diffusionModelType: Int = DiffusionModelTypes.SD_1_5
 ) {
     fun toMnnOverrideJson(): String {
         val tempStr = String.format(Locale.US, "%.4f", temperature)
@@ -57,9 +98,9 @@ data class RuntimeConfig(
                 temperature = 0.7f,
                 topP = 0.9f,
                 systemPrompt = systemPrompt,
-                diffusionMemoryMode = 0,
+                diffusionMemoryMode = MemoryMode.LOW_RAM,
                 diffusionSteps = 6,
-                diffusionModelType = 0
+                diffusionModelType = DiffusionModelTypes.SD_1_5
             )
     }
 }

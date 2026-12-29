@@ -4,13 +4,16 @@ import android.net.Uri
 import com.v8core.app.V8CoreApplication
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
+import com.v8core.app.data.ModelRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class ModelFilter(val label: String) {
     ALL("All"),
@@ -22,6 +25,8 @@ data class ModelsUiState(
     val models: List<InstalledModel> = emptyList(),
     val filter: ModelFilter = ModelFilter.ALL,
     val adbPath: String = "",
+    val hasAllFilesAccess: Boolean = false,
+    val customRoots: Set<String> = emptySet(),
     val isImporting: Boolean = false,
     val importFileName: String = "",
     val importProgress: Float = 0f,
@@ -40,12 +45,20 @@ class ModelsViewModel(
     private val scope: CoroutineScope
 ) {
     private val _uiState = MutableStateFlow(
-        ModelsUiState(adbPath = app.modelRepository.adbPushPath())
+        ModelsUiState(
+            adbPath = app.modelRepository.adbPushPath(),
+            hasAllFilesAccess = app.hasAllFilesAccess()
+        )
     )
     val uiState: StateFlow<ModelsUiState> = _uiState.asStateFlow()
 
     init {
-        rescan()
+        scope.launch(Dispatchers.IO) {
+            app.settingsRepository.customModelRootsFlow.collect { roots ->
+                _uiState.update { it.copy(customRoots = roots) }
+                rescanInternal(roots)
+            }
+        }
     }
 
     fun setFilter(filter: ModelFilter) {
@@ -58,13 +71,57 @@ class ModelsViewModel(
 
     fun rescan() {
         scope.launch(Dispatchers.IO) {
-            val found = app.modelRepository.scanModels()
+            val roots = app.settingsRepository.customModelRootsFlow.first()
+            rescanInternal(roots)
+        }
+    }
+
+    private fun rescanInternal(customRoots: Set<String>) {
+        val granted = app.hasAllFilesAccess()
+        val found = app.modelRepository.scanModels(
+            customRoots = customRoots,
+            hasAllFilesAccess = granted
+        )
+        _uiState.update {
+            it.copy(
+                models = found,
+                adbPath = app.modelRepository.adbPushPath(),
+                hasAllFilesAccess = granted,
+                customRoots = customRoots
+            )
+        }
+    }
+
+    fun linkFolderFromUri(treeUri: Uri): Boolean {
+        val resolved = app.modelRepository.resolveTreeUriToPath(treeUri)
+        if (resolved == null) {
             _uiState.update {
-                it.copy(
-                    models = found,
-                    adbPath = app.modelRepository.adbPushPath()
-                )
+                it.copy(statusMessage = "Not a shared /storage path. Use 'Copy via SAF' or enter path manually.")
             }
+            return false
+        }
+        addCustomRootPath(resolved)
+        return true
+    }
+
+    fun addCustomRootPath(path: String) {
+        val cleaned = path.trim().trimEnd('/')
+        if (cleaned.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val dir = File(cleaned)
+            if (!dir.exists() || !dir.isDirectory) {
+                _uiState.update { it.copy(statusMessage = "Folder not found: $cleaned") }
+                return@launch
+            }
+            app.settingsRepository.addCustomModelRoot(cleaned)
+            _uiState.update { it.copy(statusMessage = "Linked in-place root: $cleaned") }
+        }
+    }
+
+    fun removeCustomRoot(path: String) {
+        scope.launch(Dispatchers.IO) {
+            app.settingsRepository.removeCustomModelRoot(path)
+            _uiState.update { it.copy(statusMessage = "Unlinked root: $path") }
         }
     }
 
@@ -98,10 +155,10 @@ class ModelsViewModel(
                 app.unloadActiveModel()
             }
             val deleted = app.modelRepository.deleteModel(model)
-            val updated = app.modelRepository.scanModels()
+            val roots = app.settingsRepository.customModelRootsFlow.first()
+            rescanInternal(roots)
             _uiState.update {
                 it.copy(
-                    models = updated,
                     statusMessage = if (deleted) "Deleted ${model.name}" else "Failed to delete ${model.name}"
                 )
             }
@@ -128,18 +185,20 @@ class ModelsViewModel(
                 }
             }.getOrNull()
 
-            val updated = app.modelRepository.scanModels()
+            val roots = app.settingsRepository.customModelRootsFlow.first()
+            rescanInternal(roots)
             _uiState.update {
                 it.copy(
                     isImporting = false,
                     importProgress = 0f,
                     importFileName = "",
-                    models = updated,
                     statusMessage = imported?.let { m ->
-                        "Imported ${m.name} (${m.validation.summary})"
+                        "Copied ${m.name} (${m.validation.summary})"
                     } ?: "Import failed"
                 )
             }
         }
     }
+
+    fun defaultSharedRoot(): String = ModelRepository.DEFAULT_SHARED_ROOT
 }

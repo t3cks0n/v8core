@@ -13,7 +13,7 @@ class RuntimeConfigTest {
         assertEquals(512, config.maxNewTokens)
         assertEquals(0.7f, config.temperature, 0.0001f)
         assertEquals(0.9f, config.topP, 0.0001f)
-        assertEquals(0, config.diffusionMemoryMode)
+        assertEquals(MemoryMode.LOW_RAM, config.diffusionMemoryMode)
         assertEquals(6, config.diffusionSteps)
 
         val json = config.toMnnOverrideJson()
@@ -23,5 +23,12 @@ class RuntimeConfigTest {
         assertTrue(json.contains("\"temperature\":0.7000"))
         assertTrue(json.contains("\"topP\":0.9000"))
         assertTrue(json.contains("\"backend_type\":\"cpu\""))
+    }
+
+    @Test
+    fun verifiesMnnDiffusionMemoryModeConstants() {
+        assertEquals(0, MemoryMode.LOW_RAM)
+        assertEquals(2, MemoryMode.BALANCED)
+        assertEquals(1, MemoryMode.FAST)
     }
 }

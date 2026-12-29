@@ -69,4 +69,18 @@ object NativeBridge {
         seed: Int,
         callback: DiffusionProgressCallback
     ): Boolean
+
+    external fun nativeDiffusionRunEx(
+        prompt: String,
+        mode: String,
+        inputImagePath: String,
+        outputPath: String,
+        width: Int,
+        height: Int,
+        steps: Int,
+        seed: Int,
+        useCfg: Boolean,
+        cfgScale: Float,
+        callback: DiffusionProgressCallback
+    ): Boolean
 }

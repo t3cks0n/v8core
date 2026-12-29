@@ -1,10 +1,16 @@
 package com.v8core.app.data
 
+import com.v8core.app.engine.DiffusionModelTypes
 import java.io.File
 
 enum class ModelKind(val dirName: String, val label: String) {
     LLM("llm", "LLM"),
     DIFFUSION("diffusion", "Diffusion")
+}
+
+enum class StorageMode(val label: String) {
+    IN_PLACE("IN-PLACE"),
+    APP_PRIVATE("PRIVATE")
 }
 
 data class ModelValidationResult(
@@ -13,15 +19,160 @@ data class ModelValidationResult(
     val sizeMb: Float,
     val missingFiles: List<String>,
     val mnnFileCount: Int,
-    val summary: String
+    val summary: String,
+    val autoDiffusionType: Int? = null,
+    val supportsImg2Img: Boolean = false,
+    val metadataSummary: String = ""
+)
+
+data class DiscoveredModel(
+    val name: String,
+    val relativeGroup: String,
+    val kind: ModelKind,
+    val path: String,
+    val validation: ModelValidationResult
 )
 
 object ModelValidator {
     private const val BYTES_PER_MB = 1024f * 1024f
+    private val LLM_MODEL_REGEX = Regex(""""llm_model"\s*:\s*"([^"]+)"""")
+    private val QUANT_BIT_REGEX = Regex(""""quant_bit"\s*:\s*(\d+)""")
+    private val PRECISION_REGEX = Regex(""""precision"\s*:\s*"([^"]+)"""")
+    private val HIDDEN_SIZE_REGEX = Regex(""""hidden_size"\s*:\s*(\d+)""")
 
     fun validate(dir: File, kind: ModelKind): ModelValidationResult = when (kind) {
         ModelKind.LLM -> validateLlm(dir)
         ModelKind.DIFFUSION -> validateDiffusion(dir)
+    }
+
+    fun discoverModels(root: File, maxDepth: Int = 4): List<DiscoveredModel> {
+        if (!root.exists() || !root.isDirectory) return emptyList()
+        val found = mutableListOf<DiscoveredModel>()
+        scanRecursive(root = root, dir = root, depth = 0, maxDepth = maxDepth, out = found)
+        return found
+    }
+
+    private fun scanRecursive(
+        root: File,
+        dir: File,
+        depth: Int,
+        maxDepth: Int,
+        out: MutableList<DiscoveredModel>
+    ) {
+        if (depth > maxDepth) return
+        if (depth > 0) {
+            if (dir.name.startsWith(".")) return
+            if (dir.name.equals("obb", ignoreCase = true) &&
+                dir.parentFile?.name.equals("Android", ignoreCase = true)
+            ) {
+                return
+            }
+            val detected = detectModelAt(root, dir)
+            if (detected != null) {
+                out.add(detected)
+                // Stop descending once identified so internal subdirs (e.g. sana/llm/) aren't double-counted.
+                return
+            }
+        }
+        if (depth == maxDepth) return
+        val children = dir.listFiles { f -> f.isDirectory } ?: return
+        for (child in children) {
+            scanRecursive(root, child, depth + 1, maxDepth, out)
+        }
+    }
+
+    private fun detectModelAt(root: File, dir: File): DiscoveredModel? {
+        val unet = File(dir, "unet.mnn")
+        val transformer = File(dir, "transformer.mnn")
+        val vaeDecoder = File(dir, "vae_decoder.mnn")
+
+        if (unet.isFile && vaeDecoder.isFile) {
+            val type = if (dir.name.contains("taiyi", ignoreCase = true)) {
+                DiffusionModelTypes.TAIYI
+            } else {
+                DiffusionModelTypes.SD_1_5
+            }
+            val files = collectAllFiles(dir)
+            val totalBytes = files.sumOf { it.length() }
+            val mnnCount = files.count { it.name.endsWith(".mnn", ignoreCase = true) }
+            val label = DiffusionModelTypes.label(type)
+            return DiscoveredModel(
+                name = dir.name,
+                relativeGroup = computeRelativeGroup(root, dir),
+                kind = ModelKind.DIFFUSION,
+                path = dir.absolutePath,
+                validation = ModelValidationResult(
+                    isValid = true,
+                    sizeBytes = totalBytes,
+                    sizeMb = totalBytes / BYTES_PER_MB,
+                    missingFiles = emptyList(),
+                    mnnFileCount = mnnCount,
+                    summary = "$label ($mnnCount .mnn)",
+                    autoDiffusionType = type,
+                    supportsImg2Img = false,
+                    metadataSummary = "512×512 · Native $label"
+                )
+            )
+        }
+
+        if (transformer.isFile && vaeDecoder.isFile) {
+            val supportsImg2Img = File(dir, "vae_encoder.mnn").isFile
+            val files = collectAllFiles(dir)
+            val totalBytes = files.sumOf { it.length() }
+            val mnnCount = files.count { it.name.endsWith(".mnn", ignoreCase = true) }
+            val meta = if (supportsImg2Img) "SANA · text2img + img2img" else "SANA · text2img"
+            return DiscoveredModel(
+                name = dir.name,
+                relativeGroup = computeRelativeGroup(root, dir),
+                kind = ModelKind.DIFFUSION,
+                path = dir.absolutePath,
+                validation = ModelValidationResult(
+                    isValid = true,
+                    sizeBytes = totalBytes,
+                    sizeMb = totalBytes / BYTES_PER_MB,
+                    missingFiles = emptyList(),
+                    mnnFileCount = mnnCount,
+                    summary = "SANA ($mnnCount .mnn)",
+                    autoDiffusionType = DiffusionModelTypes.SANA,
+                    supportsImg2Img = supportsImg2Img,
+                    metadataSummary = meta
+                )
+            )
+        }
+
+        val configFile = File(dir, "config.json")
+        if (configFile.isFile) {
+            val configText = runCatching { configFile.readText() }.getOrDefault("")
+            val topFiles = dir.listFiles { f -> f.isFile } ?: emptyArray()
+            val hasTopMnn = topFiles.any { it.name.endsWith(".mnn", ignoreCase = true) }
+            val referencedLlm = LLM_MODEL_REGEX.find(configText)?.groupValues?.getOrNull(1)
+            val hasReferencedMnn = referencedLlm != null &&
+                referencedLlm.endsWith(".mnn", ignoreCase = true) &&
+                File(dir, referencedLlm).isFile
+
+            if (hasTopMnn || hasReferencedMnn) {
+                val files = collectAllFiles(dir)
+                val totalBytes = files.sumOf { it.length() }
+                val mnnCount = files.count { it.name.endsWith(".mnn", ignoreCase = true) }
+                val meta = buildLlmMetadata(configText)
+                return DiscoveredModel(
+                    name = dir.name,
+                    relativeGroup = computeRelativeGroup(root, dir),
+                    kind = ModelKind.LLM,
+                    path = dir.absolutePath,
+                    validation = ModelValidationResult(
+                        isValid = true,
+                        sizeBytes = totalBytes,
+                        sizeMb = totalBytes / BYTES_PER_MB,
+                        missingFiles = emptyList(),
+                        mnnFileCount = mnnCount,
+                        summary = if (meta.isNotEmpty()) meta else "Valid LLM ($mnnCount .mnn)",
+                        metadataSummary = meta
+                    )
+                )
+            }
+        }
+        return null
     }
 
     fun validateLlm(dir: File): ModelValidationResult {
@@ -35,15 +186,21 @@ object ModelValidator {
                 summary = "Directory does not exist"
             )
         }
-        val files = collectFiles(dir)
+        val files = collectAllFiles(dir, maxDepth = 2)
         val totalBytes = files.sumOf { it.length() }
-        val hasConfig = files.any { it.name.equals("config.json", ignoreCase = true) }
+        val configFile = files.find { it.name.equals("config.json", ignoreCase = true) }
+        val hasConfig = configFile != null
         val mnnCount = files.count { it.name.endsWith(".mnn", ignoreCase = true) }
         val missing = buildList {
             if (!hasConfig) add("config.json")
             if (mnnCount == 0) add("*.mnn")
         }
         val valid = missing.isEmpty()
+        val meta = if (configFile != null) {
+            buildLlmMetadata(runCatching { configFile.readText() }.getOrDefault(""))
+        } else {
+            ""
+        }
         return ModelValidationResult(
             isValid = valid,
             sizeBytes = totalBytes,
@@ -54,7 +211,8 @@ object ModelValidator {
                 "Valid LLM ($mnnCount .mnn)"
             } else {
                 "Missing: ${missing.joinToString(", ")}"
-            }
+            },
+            metadataSummary = meta
         )
     }
 
@@ -69,9 +227,18 @@ object ModelValidator {
                 summary = "Directory does not exist"
             )
         }
-        val files = collectFiles(dir)
+        val files = collectAllFiles(dir, maxDepth = 2)
         val totalBytes = files.sumOf { it.length() }
         val mnnCount = files.count { it.name.endsWith(".mnn", ignoreCase = true) }
+        val unet = File(dir, "unet.mnn").isFile
+        val transformer = File(dir, "transformer.mnn").isFile
+        val vaeDecoder = File(dir, "vae_decoder.mnn").isFile
+        val autoType = when {
+            transformer && vaeDecoder -> DiffusionModelTypes.SANA
+            unet && vaeDecoder -> if (dir.name.contains("taiyi", ignoreCase = true)) DiffusionModelTypes.TAIYI else DiffusionModelTypes.SD_1_5
+            else -> null
+        }
+        val supportsImg2Img = transformer && vaeDecoder && File(dir, "vae_encoder.mnn").isFile
         val missing = if (mnnCount == 0) listOf("*.mnn (e.g. unet.mnn / vae_decoder.mnn)") else emptyList()
         val valid = missing.isEmpty()
         return ModelValidationResult(
@@ -81,13 +248,34 @@ object ModelValidator {
             missingFiles = missing,
             mnnFileCount = mnnCount,
             summary = if (valid) {
-                "Valid Diffusion ($mnnCount .mnn)"
+                val label = autoType?.let { DiffusionModelTypes.label(it) } ?: "Diffusion"
+                "Valid $label ($mnnCount .mnn)"
             } else {
                 "Missing: ${missing.joinToString(", ")}"
-            }
+            },
+            autoDiffusionType = autoType,
+            supportsImg2Img = supportsImg2Img
         )
     }
 
-    private fun collectFiles(dir: File): List<File> =
-        dir.walkTopDown().maxDepth(2).filter { it.isFile }.toList()
+    private fun buildLlmMetadata(configText: String): String {
+        val parts = mutableListOf<String>()
+        QUANT_BIT_REGEX.find(configText)?.groupValues?.getOrNull(1)?.let { parts.add("int$it") }
+            ?: PRECISION_REGEX.find(configText)?.groupValues?.getOrNull(1)?.let { parts.add(it) }
+        HIDDEN_SIZE_REGEX.find(configText)?.groupValues?.getOrNull(1)?.let { parts.add("h$it") }
+        LLM_MODEL_REGEX.find(configText)?.groupValues?.getOrNull(1)?.let { parts.add(it) }
+        return parts.joinToString(" · ")
+    }
+
+    private fun computeRelativeGroup(root: File, dir: File): String {
+        val parent = dir.parentFile ?: return ""
+        val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val parentPath = runCatching { parent.canonicalPath }.getOrDefault(parent.absolutePath)
+        if (parentPath == rootPath) return ""
+        val rel = parentPath.removePrefix(rootPath).trimStart(File.separatorChar, '/')
+        return rel.replace(File.separatorChar, '/').replace("/", " / ")
+    }
+
+    private fun collectAllFiles(dir: File, maxDepth: Int = 4): List<File> =
+        dir.walkTopDown().maxDepth(maxDepth).filter { it.isFile }.toList()
 }

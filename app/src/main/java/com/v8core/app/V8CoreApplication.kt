@@ -2,6 +2,8 @@ package com.v8core.app
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Build
+import android.os.Environment
 import android.util.Log
 import com.v8core.app.data.ChatRepository
 import com.v8core.app.data.InstalledModel
@@ -55,7 +57,6 @@ class V8CoreApplication : Application() {
 
         appScope.launch {
             modelRepository.ensureDirectories()
-            // Warm native bridge off the main thread so launch stays instant.
             Log.i(TAG, "NativeBridge warm-check: loaded=${NativeBridge.isLoaded} err=${NativeBridge.loadError}")
         }
         appScope.launch {
@@ -64,6 +65,9 @@ class V8CoreApplication : Application() {
             }
         }
     }
+
+    fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
     fun setBusy(busy: Boolean) {
         _isBusy.value = busy
@@ -84,7 +88,7 @@ class V8CoreApplication : Application() {
                 ModelKind.LLM -> engine.loadLlm(model.configPath, cfg)
                 ModelKind.DIFFUSION -> engine.loadDiffusion(
                     modelDir = model.path,
-                    modelType = diffusionModelType ?: cfg.diffusionModelType,
+                    modelType = diffusionModelType ?: model.autoDiffusionType ?: cfg.diffusionModelType,
                     memoryMode = diffusionMemoryMode ?: cfg.diffusionMemoryMode
                 )
             }

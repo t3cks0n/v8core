@@ -2,6 +2,7 @@
 #include <android/log.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <ostream>
@@ -9,8 +10,10 @@
 #include <string>
 
 #include <MNN/MNNForwardType.h>
+#include <MNN/expr/ExprCreator.hpp>
 #include <llm/llm.hpp>
 #include <diffusion/diffusion.hpp>
+#include <diffusion/sana_llm.hpp>
 
 #define LOG_TAG "v8core_jni"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -22,6 +25,17 @@ std::mutex g_engine_mutex;
 std::atomic<bool> g_cancel{false};
 MNN::Transformer::Llm* g_llm = nullptr;
 MNN::DIFFUSION::Diffusion* g_diffusion = nullptr;
+int g_diffusion_type = -1;
+std::string g_diffusion_dir;
+
+bool fileExists(const std::string& path) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        return false;
+    }
+    std::fclose(f);
+    return true;
+}
 
 std::string jstringToStdString(JNIEnv* env, jstring jstr) {
     if (!jstr) {
@@ -45,6 +59,26 @@ void unloadAllLocked() {
     if (g_diffusion) {
         delete g_diffusion;
         g_diffusion = nullptr;
+    }
+    g_diffusion_type = -1;
+    g_diffusion_dir.clear();
+}
+
+int roundToMultiple32Clamped(int value) {
+    if (value < 256) return 256;
+    if (value > 2048) return 2048;
+    const int rounded = (value / 32) * 32;
+    return rounded < 256 ? 256 : rounded;
+}
+
+void emitProgress(JNIEnv* env, jobject callback, jmethodID onProgress, int progress) {
+    if (!callback || !onProgress || g_cancel.load(std::memory_order_acquire)) {
+        return;
+    }
+    env->CallVoidMethod(callback, onProgress, static_cast<jint>(progress));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_cancel.store(true, std::memory_order_release);
     }
 }
 
@@ -105,6 +139,104 @@ jlongArray makeStatsArray(JNIEnv* env, jlong promptLen, jlong genLen, jlong pref
     const jlong values[5] = {promptLen, genLen, prefillUs, decodeUs, cancelled};
     env->SetLongArrayRegion(out, 0, 5, values);
     return out;
+}
+
+bool runDiffusionInternal(
+    JNIEnv* env,
+    const std::string& prompt,
+    const std::string& mode,
+    const std::string& inputImagePath,
+    const std::string& outputPath,
+    int width,
+    int height,
+    int steps,
+    int seed,
+    bool useCfg,
+    float cfgScale,
+    jobject callback) {
+    if (!g_diffusion) {
+        LOGE("runDiffusionInternal: Diffusion not loaded");
+        return false;
+    }
+
+    jmethodID onProgress = nullptr;
+    if (callback) {
+        jclass cls = env->GetObjectClass(callback);
+        if (cls) {
+            onProgress = env->GetMethodID(cls, "onProgress", "(I)V");
+            env->DeleteLocalRef(cls);
+        }
+        if (!onProgress) {
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            LOGE("runDiffusionInternal: callback missing onProgress(int)");
+            return false;
+        }
+    }
+
+    g_cancel.store(false, std::memory_order_release);
+
+    auto progressLambda = [env, callback, onProgress](int progress) {
+        emitProgress(env, callback, onProgress, progress);
+    };
+
+    if (g_diffusion_type == MNN::DIFFUSION::SANA_DIFFUSION) {
+        const std::string llmDir = g_diffusion_dir + "/llm";
+        if (!fileExists(llmDir + "/config.json") || !fileExists(llmDir + "/meta_queries.mnn")) {
+            LOGE("SANA requires %s/config.json and meta_queries.mnn", llmDir.c_str());
+            return false;
+        }
+
+        emitProgress(env, callback, onProgress, 5);
+
+        MNN::Express::VARP materializedEmbeds;
+        {
+            MNN::DIFFUSION::SanaLlm sanaLlm(llmDir);
+            auto rawOut = sanaLlm.process(prompt, useCfg, "");
+            if (rawOut.get() == nullptr) {
+                LOGE("SanaLlm::process returned null");
+                return false;
+            }
+            auto info = rawOut->getInfo();
+            auto data = rawOut->readMap<float>();
+            if (!info || !data) {
+                LOGE("SanaLlm output tensor could not be mapped");
+                return false;
+            }
+            // Materialize before SanaLlm is destroyed to reclaim Qwen3-0.6B RAM on 32-bit.
+            materializedEmbeds = MNN::Express::_Const(data, info->dim, MNN::Express::NCHW, info->type);
+        }
+
+        emitProgress(env, callback, onProgress, 25);
+
+        const int safeW = roundToMultiple32Clamped(width);
+        const int safeH = roundToMultiple32Clamped(height);
+        // sana_diffusion.cpp divides by (num_inference_steps - 1), so enforce >= 2.
+        const int safeSteps = steps < 2 ? 2 : (steps > 50 ? 50 : steps);
+        const std::string safeMode = (mode == "img2img" || mode == "image_edit") ? "img2img" : "text2img";
+
+        const bool ok = g_diffusion->run(
+            materializedEmbeds,
+            safeMode,
+            inputImagePath,
+            outputPath,
+            safeW,
+            safeH,
+            safeSteps,
+            seed,
+            useCfg,
+            cfgScale,
+            progressLambda
+        );
+        if (ok) {
+            emitProgress(env, callback, onProgress, 100);
+        }
+        return ok;
+    }
+
+    const int safeSteps = steps < 1 ? 1 : (steps > 50 ? 50 : steps);
+    return g_diffusion->run(prompt, outputPath, safeSteps, seed, progressLambda);
 }
 
 } // namespace
@@ -276,7 +408,9 @@ Java_com_v8core_app_engine_NativeBridge_nativeLoadDiffusion(
         return JNI_FALSE;
     }
     g_diffusion = diffusion;
-    LOGI("nativeLoadDiffusion: loaded %s", modelDir.c_str());
+    g_diffusion_type = static_cast<int>(modelType);
+    g_diffusion_dir = modelDir;
+    LOGI("nativeLoadDiffusion: loaded %s (type=%d mem=%d)", modelDir.c_str(), g_diffusion_type, static_cast<int>(memoryMode));
     return JNI_TRUE;
 }
 
@@ -290,48 +424,52 @@ Java_com_v8core_app_engine_NativeBridge_nativeDiffusionRun(
     jint seed,
     jobject callback) {
     std::lock_guard<std::mutex> lock(g_engine_mutex);
-    if (!g_diffusion) {
-        LOGE("nativeDiffusionRun: Diffusion not loaded");
-        return JNI_FALSE;
-    }
-
-    jmethodID onProgress = nullptr;
-    if (callback) {
-        jclass cls = env->GetObjectClass(callback);
-        if (cls) {
-            onProgress = env->GetMethodID(cls, "onProgress", "(I)V");
-            env->DeleteLocalRef(cls);
-        }
-        if (!onProgress) {
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-            }
-            LOGE("nativeDiffusionRun: callback missing onProgress(int)");
-            return JNI_FALSE;
-        }
-    }
-
-    g_cancel.store(false, std::memory_order_release);
-    const std::string prompt = jstringToStdString(env, jPrompt);
-    const std::string outputPath = jstringToStdString(env, jOutputPath);
-
-    auto progressLambda = [env, callback, onProgress](int progress) {
-        if (!callback || !onProgress || g_cancel.load(std::memory_order_acquire)) {
-            return;
-        }
-        env->CallVoidMethod(callback, onProgress, static_cast<jint>(progress));
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            g_cancel.store(true, std::memory_order_release);
-        }
-    };
-
-    const bool ok = g_diffusion->run(
-        prompt,
-        outputPath,
+    const bool ok = runDiffusionInternal(
+        env,
+        jstringToStdString(env, jPrompt),
+        "text2img",
+        "",
+        jstringToStdString(env, jOutputPath),
+        512,
+        512,
         static_cast<int>(steps),
         static_cast<int>(seed),
-        progressLambda
+        false,
+        4.5f,
+        callback
+    );
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_v8core_app_engine_NativeBridge_nativeDiffusionRunEx(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring jPrompt,
+    jstring jMode,
+    jstring jInputImagePath,
+    jstring jOutputPath,
+    jint width,
+    jint height,
+    jint steps,
+    jint seed,
+    jboolean useCfg,
+    jfloat cfgScale,
+    jobject callback) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    const bool ok = runDiffusionInternal(
+        env,
+        jstringToStdString(env, jPrompt),
+        jstringToStdString(env, jMode),
+        jstringToStdString(env, jInputImagePath),
+        jstringToStdString(env, jOutputPath),
+        static_cast<int>(width),
+        static_cast<int>(height),
+        static_cast<int>(steps),
+        static_cast<int>(seed),
+        useCfg == JNI_TRUE,
+        static_cast<float>(cfgScale),
+        callback
     );
     return ok ? JNI_TRUE : JNI_FALSE;
 }

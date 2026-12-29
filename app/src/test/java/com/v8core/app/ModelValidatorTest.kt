@@ -1,5 +1,6 @@
 package com.v8core.app.data
 
+import com.v8core.app.engine.DiffusionModelTypes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,11 +47,81 @@ class ModelValidatorTest {
         val ok = ModelValidator.validateDiffusion(valid)
         assertTrue(ok.isValid)
         assertEquals(2, ok.mnnFileCount)
+        assertEquals(DiffusionModelTypes.SD_1_5, ok.autoDiffusionType)
         assertTrue(ok.sizeBytes >= 3072L)
 
         val empty = temp.newFolder("empty_sd")
         val bad = ModelValidator.validateDiffusion(empty)
         assertFalse(bad.isValid)
         assertEquals(1, bad.missingFiles.size)
+    }
+
+    @Test
+    fun recursivelyDiscoversNestedLlmAndDiffusionWithoutDoubleCountingSanaSubLlm() {
+        val root = temp.newFolder("v8core_models")
+
+        // root/qwen3/qwen3-0.6b-int4
+        val qwen = File(root, "qwen3/qwen3-0.6b-int4").apply { mkdirs() }
+        File(qwen, "config.json").writeText("""{"llm_model":"llm.mnn","quant_bit":4,"hidden_size":1024}""")
+        File(qwen, "llm.mnn").writeBytes(ByteArray(100))
+
+        // root/gemma/gemma-2b
+        val gemma = File(root, "gemma/gemma-2b").apply { mkdirs() }
+        File(gemma, "config.json").writeText("""{"precision":"low"}""")
+        File(gemma, "model.mnn").writeBytes(ByteArray(200))
+
+        // root/sd/sana_model with internal llm/ subfolder that MUST NOT be listed separately
+        val sana = File(root, "sd/sana_model").apply { mkdirs() }
+        File(sana, "transformer.mnn").writeBytes(ByteArray(300))
+        File(sana, "vae_decoder.mnn").writeBytes(ByteArray(100))
+        File(sana, "vae_encoder.mnn").writeBytes(ByteArray(100))
+        val sanaInnerLlm = File(sana, "llm").apply { mkdirs() }
+        File(sanaInnerLlm, "config.json").writeText("{}")
+        File(sanaInnerLlm, "llm.mnn").writeBytes(ByteArray(50))
+
+        // root/sd/sd15_model
+        val sd15 = File(root, "sd/sd15_model").apply { mkdirs() }
+        File(sd15, "unet.mnn").writeBytes(ByteArray(400))
+        File(sd15, "vae_decoder.mnn").writeBytes(ByteArray(100))
+
+        // root/sd/taiyi_demo
+        val taiyi = File(root, "sd/taiyi_demo").apply { mkdirs() }
+        File(taiyi, "unet.mnn").writeBytes(ByteArray(400))
+        File(taiyi, "vae_decoder.mnn").writeBytes(ByteArray(100))
+
+        // Hidden dir & Android/obb must be skipped
+        val hidden = File(root, ".hidden/skip_me").apply { mkdirs() }
+        File(hidden, "config.json").writeText("{}")
+        File(hidden, "llm.mnn").writeBytes(ByteArray(10))
+
+        val obb = File(root, "Android/obb/skip_obb").apply { mkdirs() }
+        File(obb, "config.json").writeText("{}")
+        File(obb, "llm.mnn").writeBytes(ByteArray(10))
+
+        val discovered = ModelValidator.discoverModels(root, maxDepth = 4)
+        assertEquals(5, discovered.size)
+
+        val byName = discovered.associateBy { it.name }
+        assertTrue(byName.containsKey("qwen3-0.6b-int4"))
+        assertEquals("qwen3", byName["qwen3-0.6b-int4"]!!.relativeGroup)
+        assertEquals(ModelKind.LLM, byName["qwen3-0.6b-int4"]!!.kind)
+        assertTrue(byName["qwen3-0.6b-int4"]!!.validation.metadataSummary.contains("int4"))
+
+        assertTrue(byName.containsKey("gemma-2b"))
+        assertEquals("gemma", byName["gemma-2b"]!!.relativeGroup)
+
+        val sanaModel = byName["sana_model"]!!
+        assertEquals(ModelKind.DIFFUSION, sanaModel.kind)
+        assertEquals(DiffusionModelTypes.SANA, sanaModel.validation.autoDiffusionType)
+        assertTrue(sanaModel.validation.supportsImg2Img)
+        assertFalse(byName.containsKey("llm"))
+
+        val sd15Model = byName["sd15_model"]!!
+        assertEquals(ModelKind.DIFFUSION, sd15Model.kind)
+        assertEquals(DiffusionModelTypes.SD_1_5, sd15Model.validation.autoDiffusionType)
+        assertFalse(sd15Model.validation.supportsImg2Img)
+
+        val taiyiModel = byName["taiyi_demo"]!!
+        assertEquals(DiffusionModelTypes.TAIYI, taiyiModel.validation.autoDiffusionType)
     }
 }

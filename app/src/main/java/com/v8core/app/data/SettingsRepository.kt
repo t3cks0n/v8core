@@ -8,7 +8,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.v8core.app.engine.DiffusionModelTypes
+import com.v8core.app.engine.MemoryMode
 import com.v8core.app.engine.RuntimeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,10 +27,14 @@ class SettingsRepository(private val context: Context) {
             temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0.0f, 1.5f),
             topP = (prefs[KEY_TOP_P] ?: 0.9f).coerceIn(0.1f, 1.0f),
             systemPrompt = prefs[KEY_SYSTEM_PROMPT] ?: RuntimeConfig.DEFAULT_SYSTEM_PROMPT,
-            diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: 0).coerceIn(0, 2),
-            diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 6).coerceIn(1, 30),
-            diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: 0).coerceIn(0, 2)
+            diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: MemoryMode.LOW_RAM).coerceIn(0, 2),
+            diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 6).coerceIn(1, 50),
+            diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2)
         )
+    }
+
+    val customModelRootsFlow: Flow<Set<String>> = context.v8CoreDataStore.data.map { prefs ->
+        prefs[KEY_CUSTOM_MODEL_ROOTS] ?: emptySet()
     }
 
     suspend fun save(config: RuntimeConfig) {
@@ -39,8 +46,24 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_TOP_P] = config.topP.coerceIn(0.1f, 1.0f)
             prefs[KEY_SYSTEM_PROMPT] = config.systemPrompt
             prefs[KEY_DIFF_MEMORY_MODE] = config.diffusionMemoryMode.coerceIn(0, 2)
-            prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 30)
+            prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 50)
             prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
+        }
+    }
+
+    suspend fun addCustomModelRoot(path: String) {
+        val cleaned = path.trim().trimEnd('/')
+        if (cleaned.isEmpty()) return
+        context.v8CoreDataStore.edit { prefs ->
+            val current = prefs[KEY_CUSTOM_MODEL_ROOTS] ?: emptySet()
+            prefs[KEY_CUSTOM_MODEL_ROOTS] = current + cleaned
+        }
+    }
+
+    suspend fun removeCustomModelRoot(path: String) {
+        context.v8CoreDataStore.edit { prefs ->
+            val current = prefs[KEY_CUSTOM_MODEL_ROOTS] ?: emptySet()
+            prefs[KEY_CUSTOM_MODEL_ROOTS] = current - path
         }
     }
 
@@ -54,5 +77,6 @@ class SettingsRepository(private val context: Context) {
         val KEY_DIFF_MEMORY_MODE = intPreferencesKey("diffusion_memory_mode")
         val KEY_DIFF_STEPS = intPreferencesKey("diffusion_steps")
         val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
+        val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
     }
 }

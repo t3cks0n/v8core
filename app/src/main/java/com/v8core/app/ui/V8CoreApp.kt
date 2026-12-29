@@ -78,7 +78,12 @@ fun V8CoreApp(app: V8CoreApplication) {
             engine = app.engine,
             modelRepository = app.modelRepository,
             scope = app.appScope,
-            onBusyChanged = { busy -> app.setBusy(busy) }
+            onBusyChanged = { busy -> app.setBusy(busy) },
+            onMemoryModeChanged = { mode ->
+                app.appScope.launch {
+                    app.settingsRepository.save(app.latestConfig.copy(diffusionMemoryMode = mode))
+                }
+            }
         )
     }
 
@@ -166,7 +171,7 @@ fun V8CoreApp(app: V8CoreApplication) {
                     V8Tab.DIFFUSION -> DiffusionScreen(
                         viewModel = diffusionViewModel,
                         engineMode = engineMode,
-                        activeDiffusionName = activeModel?.takeIf { it.kind == ModelKind.DIFFUSION }?.name,
+                        activeDiffusionModel = activeModel?.takeIf { it.kind == ModelKind.DIFFUSION },
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) }
                     )
                     V8Tab.MODELS -> ModelsScreen(

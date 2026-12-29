@@ -10,8 +10,8 @@ interface InferenceEngine {
 
     suspend fun loadDiffusion(
         modelDir: String,
-        modelType: Int = 0,
-        memoryMode: Int = 0
+        modelType: Int = DiffusionModelTypes.SD_1_5,
+        memoryMode: Int = MemoryMode.LOW_RAM
     ): Boolean
 
     fun generateLlm(prompt: String, maxNewTokens: Int = 512): Flow<LlmEvent>
@@ -21,12 +21,25 @@ interface InferenceEngine {
     suspend fun resetLlm()
 
     suspend fun runDiffusion(
+        request: DiffusionRunRequest,
+        onProgress: (Int) -> Unit = {}
+    ): Boolean
+
+    suspend fun runDiffusion(
         prompt: String,
         outputPath: String,
         steps: Int = 6,
         seed: Int = -1,
         onProgress: (Int) -> Unit = {}
-    ): Boolean
+    ): Boolean = runDiffusion(
+        DiffusionRunRequest(
+            prompt = prompt,
+            outputPath = outputPath,
+            steps = steps,
+            seed = seed
+        ),
+        onProgress = onProgress
+    )
 
     suspend fun unloadAll()
 }

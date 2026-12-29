@@ -8,7 +8,8 @@ import java.io.FileOutputStream
 
 enum class ModelSource(val label: String) {
     SAF("SAF"),
-    ADB("ADB")
+    ADB("ADB"),
+    SHARED("SHARED")
 }
 
 data class InstalledModel(
@@ -17,10 +18,18 @@ data class InstalledModel(
     val kind: ModelKind,
     val source: ModelSource,
     val path: String,
-    val validation: ModelValidationResult
+    val validation: ModelValidationResult,
+    val relativeGroup: String = "",
+    val storageMode: StorageMode = StorageMode.IN_PLACE,
+    val autoDiffusionType: Int? = validation.autoDiffusionType,
+    val supportsImg2Img: Boolean = validation.supportsImg2Img,
+    val metadataSummary: String = validation.metadataSummary
 ) {
     val configPath: String
         get() = File(path, "config.json").absolutePath
+
+    val displayPathLabel: String
+        get() = if (relativeGroup.isNotEmpty()) "$relativeGroup / $name" else name
 }
 
 class ModelRepository(private val context: Context) {
@@ -50,38 +59,91 @@ class ModelRepository(private val context: Context) {
         externalModelsRoot?.absolutePath
             ?: "/sdcard/Android/data/${context.packageName}/files/models"
 
-    fun scanModels(): List<InstalledModel> {
+    fun scanModels(
+        customRoots: Set<String> = emptySet(),
+        hasAllFilesAccess: Boolean = false
+    ): List<InstalledModel> {
         ensureDirectories()
+        val seenCanonical = mutableSetOf<String>()
         val result = mutableListOf<InstalledModel>()
-        for (kind in ModelKind.entries) {
-            scanRoot(File(internalModelsRoot, kind.dirName), kind, ModelSource.SAF, result)
-            externalModelsRoot?.let { root ->
-                scanRoot(File(root, kind.dirName), kind, ModelSource.ADB, result)
+
+        fun addDiscovered(
+            root: File,
+            source: ModelSource,
+            storageMode: StorageMode,
+            forcedKind: ModelKind? = null
+        ) {
+            val discovered = ModelValidator.discoverModels(root, maxDepth = 4)
+            for (d in discovered) {
+                val canonical = runCatching { File(d.path).canonicalPath }.getOrDefault(d.path)
+                if (!seenCanonical.add(canonical)) continue
+                val kind = forcedKind ?: d.kind
+                result.add(
+                    InstalledModel(
+                        id = "${source.name}:${kind.name}:$canonical",
+                        name = d.name,
+                        kind = kind,
+                        source = source,
+                        path = d.path,
+                        validation = d.validation,
+                        relativeGroup = d.relativeGroup,
+                        storageMode = storageMode,
+                        autoDiffusionType = d.validation.autoDiffusionType,
+                        supportsImg2Img = d.validation.supportsImg2Img,
+                        metadataSummary = d.validation.metadataSummary
+                    )
+                )
             }
         }
-        return result.sortedWith(compareBy({ it.kind.ordinal }, { it.name.lowercase() }))
-    }
 
-    private fun scanRoot(
-        dir: File,
-        kind: ModelKind,
-        source: ModelSource,
-        out: MutableList<InstalledModel>
-    ) {
-        val children = dir.listFiles { f -> f.isDirectory } ?: return
-        for (folder in children) {
-            val validation = ModelValidator.validate(folder, kind)
-            out.add(
-                InstalledModel(
-                    id = "${source.name}:${kind.name}:${folder.absolutePath}",
-                    name = folder.name,
-                    kind = kind,
-                    source = source,
-                    path = folder.absolutePath,
-                    validation = validation
-                )
+        // 1. App-private SAF-copied models
+        addDiscovered(
+            root = internalModelsRoot,
+            source = ModelSource.SAF,
+            storageMode = StorageMode.APP_PRIVATE
+        )
+
+        // 2. External ADB-pushable app folder
+        externalModelsRoot?.let { ext ->
+            addDiscovered(
+                root = ext,
+                source = ModelSource.ADB,
+                storageMode = StorageMode.IN_PLACE
             )
         }
+
+        // 3. Shared roots (default + user-linked) when All Files Access is granted
+        if (hasAllFilesAccess) {
+            val allShared = LinkedHashSet<String>()
+            allShared.add(DEFAULT_SHARED_ROOT)
+            allShared.addAll(customRoots)
+            for (rootPath in allShared) {
+                val rootFile = File(rootPath)
+                if (rootFile.exists() && rootFile.isDirectory) {
+                    addDiscovered(
+                        root = rootFile,
+                        source = ModelSource.SHARED,
+                        storageMode = StorageMode.IN_PLACE
+                    )
+                }
+            }
+        }
+
+        return result.sortedWith(
+            compareBy({ it.kind.ordinal }, { it.relativeGroup.lowercase() }, { it.name.lowercase() })
+        )
+    }
+
+    fun resolveTreeUriToPath(treeUri: Uri): String? {
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri) ?: return@runCatching null
+            if (!docId.startsWith("primary:", ignoreCase = false)) {
+                return@runCatching null
+            }
+            val rel = docId.removePrefix("primary:").trim('/')
+            val path = if (rel.isEmpty()) "/storage/emulated/0" else "/storage/emulated/0/$rel"
+            if (File(path).isDirectory) path else null
+        }.getOrNull()
     }
 
     fun importFromTreeUri(
@@ -130,7 +192,9 @@ class ModelRepository(private val context: Context) {
             kind = kind,
             source = ModelSource.SAF,
             path = targetDir.absolutePath,
-            validation = validation
+            validation = validation,
+            relativeGroup = kind.dirName,
+            storageMode = StorageMode.APP_PRIVATE
         )
     }
 
@@ -139,10 +203,20 @@ class ModelRepository(private val context: Context) {
         return !dir.exists() || dir.deleteRecursively()
     }
 
+    fun copyUriToCacheFile(uri: Uri, prefix: String = "sd_input"): String? {
+        return runCatching {
+            val outFile = File(context.cacheDir, "${prefix}_${System.currentTimeMillis()}.png")
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+            } ?: return@runCatching null
+            outFile.absolutePath
+        }.getOrNull()
+    }
+
     fun listGeneratedImages(): List<File> =
-        outputsDir.listFiles { f -> f.isFile && f.extension.equals("png", ignoreCase = true) }
-            ?.sortedByDescending { it.lastModified() }
-            ?: emptyList()
+        outputsDir.listFiles { f ->
+            f.isFile && (f.extension.equals("png", ignoreCase = true) || f.extension.equals("jpg", ignoreCase = true))
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
 
     private fun uniqueFolder(parent: File, baseName: String): File {
         var candidate = File(parent, baseName)
@@ -200,5 +274,9 @@ class ModelRepository(private val context: Context) {
         )?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
+    }
+
+    companion object {
+        const val DEFAULT_SHARED_ROOT = "/storage/emulated/0/v8core_models"
     }
 }

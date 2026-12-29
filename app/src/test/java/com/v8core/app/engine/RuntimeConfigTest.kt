@@ -41,6 +41,7 @@ class RuntimeConfigTest {
             useCachedMmap = false
         )
         assertTrue(largeJson.contains("\"use_mmap\":true"))
+        assertTrue(largeJson.contains("\"mmap_size\":64"))
         assertTrue(largeJson.contains("\"use_cached_mmap\":false"))
         assertFalse(largeJson.contains("kvcache_mmap"))
         assertTrue(largeJson.contains("\"tmp_path\":\"/data/cache/mnn\""))

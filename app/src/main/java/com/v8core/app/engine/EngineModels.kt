@@ -136,6 +136,8 @@ data class RuntimeConfig(
             append("\"memory\":\"low\",")
             append("\"use_mmap\":").append(useMmap).append(',')
             if (useMmap) {
+                // 32-bit armeabi-v7a VA space lacks contiguous 1 GB holes (MNN default mmap_size=1024).
+                append("\"mmap_size\":64,")
                 append("\"use_cached_mmap\":").append(useCachedMmap).append(',')
                 if (tmpPath.isNotBlank()) {
                     if (allowKvCacheMmap) {
@@ -209,7 +211,8 @@ data class GenerationStats(
     val sampleUs: Long = 0L,
     val cancelled: Boolean = false,
     val stopReason: StopReason = if (cancelled) StopReason.USER_CANCEL else StopReason.EOS,
-    val rssMb: Int = 0
+    val rssMb: Int = 0,
+    val firstTokenSummary: String = ""
 ) {
     val prefillMs: Long
         get() = prefillUs / 1_000L

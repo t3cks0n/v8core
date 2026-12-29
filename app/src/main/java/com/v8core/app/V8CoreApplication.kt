@@ -14,6 +14,8 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MnnInferenceEngine
 import com.v8core.app.engine.NativeBridge
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.hf.HfDownloadManager
+import com.v8core.app.hf.HfHubClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,10 +37,25 @@ class V8CoreApplication : Application() {
         private set
     lateinit var chatRepository: ChatRepository
         private set
+    lateinit var hfHubClient: HfHubClient
+        private set
+    lateinit var hfDownloadManager: HfDownloadManager
+        private set
 
     @Volatile
     var latestConfig: RuntimeConfig = RuntimeConfig()
+        set(value) { field = value }
+
+    @Volatile
+    var latestHfToken: String = ""
         private set
+
+    @Volatile
+    var latestHfEndpoint: String = "https://huggingface.co"
+        private set
+
+    private val _modelsRefreshTrigger = MutableStateFlow(0)
+    val modelsRefreshTrigger: StateFlow<Int> = _modelsRefreshTrigger.asStateFlow()
 
     private val _activeModel = MutableStateFlow<InstalledModel?>(null)
     val activeModel: StateFlow<InstalledModel?> = _activeModel.asStateFlow()
@@ -55,6 +72,16 @@ class V8CoreApplication : Application() {
         settingsRepository = SettingsRepository(this)
         modelRepository = ModelRepository(this)
         chatRepository = ChatRepository(this)
+        hfHubClient = HfHubClient(
+            endpointProvider = { latestHfEndpoint },
+            tokenProvider = { latestHfToken }
+        )
+        hfDownloadManager = HfDownloadManager(
+            context = this,
+            client = hfHubClient,
+            scope = appScope,
+            onDownloadCompleted = { _modelsRefreshTrigger.value += 1 }
+        )
 
         appScope.launch {
             modelRepository.ensureDirectories()
@@ -63,6 +90,16 @@ class V8CoreApplication : Application() {
         appScope.launch {
             settingsRepository.configFlow.collect { cfg ->
                 latestConfig = cfg
+            }
+        }
+        appScope.launch {
+            settingsRepository.hfTokenFlow.collect { tok ->
+                latestHfToken = tok
+            }
+        }
+        appScope.launch {
+            settingsRepository.hfEndpointFlow.collect { ep ->
+                latestHfEndpoint = ep
             }
         }
     }
@@ -109,6 +146,14 @@ class V8CoreApplication : Application() {
             _isLoadingModel.value = false
             _isBusy.value = false
         }
+    }
+
+    suspend fun reloadActiveLlm(newConfig: RuntimeConfig): Boolean {
+        val current = _activeModel.value ?: return false
+        if (current.kind != ModelKind.LLM) return false
+        engine.unloadAll()
+        _activeModel.value = null
+        return loadModel(current, overrideConfig = newConfig)
     }
 
     suspend fun unloadActiveModel() {

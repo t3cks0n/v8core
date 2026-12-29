@@ -188,6 +188,7 @@ class MnnInferenceEngine : InferenceEngine {
             emitSnapshot(parser.finish())
 
             val rssMb = ProcessMemory.readRssMb()
+            val tokSummary = runCatching { NativeBridge.nativeLlmLastTokenSummary() }.getOrDefault("")
             val stats = if (rawStats.size >= 7) {
                 val cancelled = rawStats[5] != 0L
                 GenerationStats(
@@ -198,10 +199,11 @@ class MnnInferenceEngine : InferenceEngine {
                     sampleUs = rawStats[4],
                     cancelled = cancelled,
                     stopReason = StopReason.fromCode(rawStats[6].toInt()),
-                    rssMb = rssMb
+                    rssMb = rssMb,
+                    firstTokenSummary = tokSummary
                 )
             } else {
-                GenerationStats(rssMb = rssMb)
+                GenerationStats(rssMb = rssMb, firstTokenSummary = tokSummary)
             }
             trySend(LlmEvent.Completed(stats))
             close()

@@ -5,6 +5,12 @@ import com.v8core.app.V8CoreApplication
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
 import com.v8core.app.data.ModelRepository
+import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.hf.HfBrowseCategory
+import com.v8core.app.hf.HfDownloadManager
+import com.v8core.app.hf.HfDownloadState
+import com.v8core.app.hf.HfRepoSummary
+import com.v8core.app.hf.HfRepoTree
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +27,13 @@ enum class ModelFilter(val label: String) {
     DIFFUSION("Diffusion")
 }
 
+enum class ModelsPane(val label: String) {
+    LOCAL("Local"),
+    HUB("Hub")
+}
+
 data class ModelsUiState(
+    val pane: ModelsPane = ModelsPane.LOCAL,
     val models: List<InstalledModel> = emptyList(),
     val filter: ModelFilter = ModelFilter.ALL,
     val adbPath: String = "",
@@ -30,7 +42,19 @@ data class ModelsUiState(
     val isImporting: Boolean = false,
     val importFileName: String = "",
     val importProgress: Float = 0f,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    // Hugging Face Hub state
+    val hfCategory: HfBrowseCategory = HfBrowseCategory.OFFICIAL_MNN,
+    val hfQuery: String = "",
+    val hfToken: String = "",
+    val hfEndpoint: String = "https://huggingface.co",
+    val hfLoading: Boolean = false,
+    val hfError: String? = null,
+    val hfResults: List<HfRepoSummary> = emptyList(),
+    val hfExpandedRepoId: String? = null,
+    val hfLoadingTreeRepoId: String? = null,
+    val hfTrees: Map<String, HfRepoTree> = emptyMap(),
+    val hfDownloads: Map<String, HfDownloadState> = emptyMap()
 ) {
     val filteredModels: List<InstalledModel>
         get() = when (filter) {
@@ -47,10 +71,14 @@ class ModelsViewModel(
     private val _uiState = MutableStateFlow(
         ModelsUiState(
             adbPath = app.modelRepository.adbPushPath(),
-            hasAllFilesAccess = app.hasAllFilesAccess()
+            hasAllFilesAccess = app.hasAllFilesAccess(),
+            hfToken = app.latestHfToken,
+            hfEndpoint = app.latestHfEndpoint
         )
     )
     val uiState: StateFlow<ModelsUiState> = _uiState.asStateFlow()
+
+    private var initialHubLoaded = false
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -58,6 +86,37 @@ class ModelsViewModel(
                 _uiState.update { it.copy(customRoots = roots) }
                 rescanInternal(roots)
             }
+        }
+        scope.launch {
+            app.settingsRepository.hfTokenFlow.collect { tok ->
+                _uiState.update { it.copy(hfToken = tok) }
+            }
+        }
+        scope.launch {
+            app.settingsRepository.hfEndpointFlow.collect { ep ->
+                _uiState.update { it.copy(hfEndpoint = ep) }
+            }
+        }
+        scope.launch {
+            app.hfDownloadManager.downloads.collect { map ->
+                _uiState.update { it.copy(hfDownloads = map) }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            app.modelsRefreshTrigger.collect { tick ->
+                if (tick > 0) {
+                    val roots = app.settingsRepository.customModelRootsFlow.first()
+                    rescanInternal(roots)
+                }
+            }
+        }
+    }
+
+    fun setPane(pane: ModelsPane) {
+        _uiState.update { it.copy(pane = pane) }
+        if (pane == ModelsPane.HUB && !initialHubLoaded) {
+            initialHubLoaded = true
+            searchHub()
         }
     }
 
@@ -146,6 +205,19 @@ class ModelsViewModel(
         }
     }
 
+    fun reloadActiveLlm(newConfig: RuntimeConfig) {
+        val active = app.activeModel.value ?: return
+        scope.launch {
+            _uiState.update { it.copy(statusMessage = "Reloading ${active.name}...") }
+            val ok = app.reloadActiveLlm(newConfig)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ok) "Reloaded ${active.name}" else "Failed to reload ${active.name}"
+                )
+            }
+        }
+    }
+
     fun unload() {
         scope.launch {
             app.unloadActiveModel()
@@ -201,6 +273,100 @@ class ModelsViewModel(
                     } ?: "Import failed"
                 )
             }
+        }
+    }
+
+    // ---- Hugging Face Hub ----
+
+    fun updateHfQuery(query: String) {
+        _uiState.update { it.copy(hfQuery = query) }
+    }
+
+    fun setHfCategory(category: HfBrowseCategory) {
+        _uiState.update { it.copy(hfCategory = category) }
+        initialHubLoaded = true
+        searchHub()
+    }
+
+    fun saveHfSettings(token: String, endpoint: String) {
+        scope.launch(Dispatchers.IO) {
+            app.settingsRepository.saveHfSettings(token, endpoint)
+            _uiState.update { it.copy(statusMessage = "Saved Hub settings") }
+        }
+    }
+
+    fun searchHub() {
+        val snap = _uiState.value
+        _uiState.update { it.copy(hfLoading = true, hfError = null) }
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                app.hfHubClient.searchModels(
+                    category = snap.hfCategory,
+                    query = snap.hfQuery
+                )
+            }
+            result.onSuccess { list ->
+                _uiState.update {
+                    it.copy(hfLoading = false, hfResults = list, hfError = null)
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(hfLoading = false, hfError = err.message ?: "Hub request failed")
+                }
+            }
+        }
+    }
+
+    fun toggleInspectRepo(repoId: String) {
+        val current = _uiState.value.hfExpandedRepoId
+        if (current == repoId) {
+            _uiState.update { it.copy(hfExpandedRepoId = null) }
+            return
+        }
+        _uiState.update { it.copy(hfExpandedRepoId = repoId, hfError = null) }
+        if (_uiState.value.hfTrees.containsKey(repoId)) return
+        _uiState.update { it.copy(hfLoadingTreeRepoId = repoId) }
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { app.hfHubClient.fetchRepoTree(repoId) }
+            res.onSuccess { tree ->
+                _uiState.update { state ->
+                    state.copy(
+                        hfLoadingTreeRepoId = null,
+                        hfTrees = state.hfTrees + (repoId to tree)
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        hfLoadingTreeRepoId = null,
+                        hfError = err.message ?: "Failed to inspect repo"
+                    )
+                }
+            }
+        }
+    }
+
+    fun destinationRootForDownload(): File {
+        return if (app.hasAllFilesAccess()) {
+            File(ModelRepository.DEFAULT_SHARED_ROOT)
+        } else {
+            app.modelRepository.externalModelsRoot ?: app.modelRepository.internalModelsRoot
+        }
+    }
+
+    fun startHfDownload(tree: HfRepoTree) {
+        val destRoot = destinationRootForDownload()
+        app.hfDownloadManager.startDownload(tree, destRoot)
+    }
+
+    fun pauseHfDownload(repoId: String) = app.hfDownloadManager.pauseDownload(repoId)
+    fun resumeHfDownload(repoId: String) = app.hfDownloadManager.resumeDownload(repoId)
+    fun cancelHfDownload(repoId: String) = app.hfDownloadManager.cancelDownload(repoId)
+
+    fun findInstalledForRepo(repoId: String): InstalledModel? {
+        val folder = HfDownloadManager.safeFolderName(repoId)
+        return _uiState.value.models.firstOrNull {
+            it.name.equals(folder, ignoreCase = true)
         }
     }
 

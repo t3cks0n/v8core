@@ -51,6 +51,7 @@ object NativeBridge {
     external fun nativeUnloadAll()
     external fun nativeLlmReset()
     external fun nativeLlmStop()
+    external fun nativeLlmLastTokenSummary(): String
     external fun nativeLlmGenerate(
         prompt: String,
         maxNewTokens: Int,

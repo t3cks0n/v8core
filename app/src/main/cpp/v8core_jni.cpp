@@ -27,6 +27,7 @@ MNN::Transformer::Llm* g_llm = nullptr;
 MNN::DIFFUSION::Diffusion* g_diffusion = nullptr;
 int g_diffusion_type = -1;
 std::string g_diffusion_dir;
+std::string g_last_token_summary;
 
 bool fileExists(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "rb");
@@ -350,6 +351,14 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmSetConfig(
     return g_llm->set_config(overrideJson) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_v8core_app_engine_NativeBridge_nativeLlmLastTokenSummary(
+    JNIEnv* env,
+    jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    return env->NewStringUTF(g_last_token_summary.c_str());
+}
+
 JNIEXPORT void JNICALL
 Java_com_v8core_app_engine_NativeBridge_nativeLlmStop(
     JNIEnv* /*env*/,
@@ -413,11 +422,65 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
         stopReason = 1L;
     }
     std::string tokPreview;
+    g_last_token_summary.clear();
     const size_t nPreview = ctx->output_tokens.size() < 3 ? ctx->output_tokens.size() : 3;
     for (size_t i = 0; i < nPreview; ++i) {
         const int tid = ctx->output_tokens[i];
         const std::string dec = g_llm->tokenizer_decode(tid);
         tokPreview += std::to_string(tid) + "(\"" + dec + "\") ";
+        if (i == 0) {
+            g_last_token_summary = "tok0=" + std::to_string(tid) + " " + dec;
+        }
+    }
+    std::string renderedPreview;
+    std::string idsPreview;
+    if (ctx->gen_seq_len <= 1 || stopReason == 3L) {
+        const std::string rendered = g_llm->apply_chat_template(prompt);
+        for (char c : rendered) {
+            renderedPreview += (c == '\n') ? "\\n" : std::string(1, c);
+            if (renderedPreview.size() > 240) break;
+        }
+        const auto encIds = g_llm->tokenizer_encode(rendered, false);
+        const size_t maxIds = encIds.size() < 28 ? encIds.size() : 28;
+        for (size_t i = 0; i < maxIds; ++i) {
+            if (i > 0) idsPreview += ",";
+            idsPreview += std::to_string(encIds[i]);
+        }
+        LOGI("nativeLlmDiag: rendered=\"%s\" ids=[%s] (total=%zu)",
+             renderedPreview.c_str(), idsPreview.c_str(), encIds.size());
+        const auto outs = g_llm->getOutputs();
+        if (!outs.empty() && outs[0].get() != nullptr) {
+            const auto* info = outs[0]->getInfo();
+            const float* lp = outs[0]->readMap<float>();
+            if (info && lp && info->size > 0 && !info->dim.empty()) {
+                const int vocab = info->dim.back();
+                const int offset = (info->size >= vocab) ? (info->size - vocab) : 0;
+                const float* row = lp + offset;
+                int nanCount = 0;
+                float minV = 1e30f, maxV = -1e30f;
+                int bestIds[3] = {-1, -1, -1};
+                float bestVals[3] = {-1e30f, -1e30f, -1e30f};
+                for (int v = 0; v < vocab; ++v) {
+                    const float x = row[v];
+                    if (x != x) { ++nanCount; continue; }
+                    if (x < minV) minV = x;
+                    if (x > maxV) maxV = x;
+                    if (x > bestVals[0]) {
+                        bestVals[2] = bestVals[1]; bestIds[2] = bestIds[1];
+                        bestVals[1] = bestVals[0]; bestIds[1] = bestIds[0];
+                        bestVals[0] = x; bestIds[0] = v;
+                    } else if (x > bestVals[1]) {
+                        bestVals[2] = bestVals[1]; bestIds[2] = bestIds[1];
+                        bestVals[1] = x; bestIds[1] = v;
+                    } else if (x > bestVals[2]) {
+                        bestVals[2] = x; bestIds[2] = v;
+                    }
+                }
+                LOGI("nativeLlmLogits: vocab=%d nans=%d min=%.3f max=%.3f top3=[%d:%.3f, %d:%.3f, %d:%.3f]",
+                     vocab, nanCount, minV, maxV,
+                     bestIds[0], bestVals[0], bestIds[1], bestVals[1], bestIds[2], bestVals[2]);
+            }
+        }
     }
     LOGI("nativeLlmGenerate: status=%d stop=%lld prompt=%d gen=%d prefillUs=%lld decodeUs=%lld toks=[%s]",
          static_cast<int>(ctx->status),

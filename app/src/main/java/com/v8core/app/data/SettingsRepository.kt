@@ -46,6 +46,21 @@ class SettingsRepository(private val context: Context) {
         prefs[KEY_CUSTOM_MODEL_ROOTS] ?: emptySet()
     }
 
+    val hfTokenFlow: Flow<String> = context.v8CoreDataStore.data.map { prefs ->
+        prefs[KEY_HF_TOKEN] ?: ""
+    }
+
+    val hfEndpointFlow: Flow<String> = context.v8CoreDataStore.data.map { prefs ->
+        (prefs[KEY_HF_ENDPOINT] ?: DEFAULT_HF_ENDPOINT).ifBlank { DEFAULT_HF_ENDPOINT }
+    }
+
+    suspend fun saveHfSettings(token: String, endpoint: String) {
+        context.v8CoreDataStore.edit { prefs ->
+            prefs[KEY_HF_TOKEN] = token.trim()
+            prefs[KEY_HF_ENDPOINT] = endpoint.trim().trimEnd('/').ifBlank { DEFAULT_HF_ENDPOINT }
+        }
+    }
+
     suspend fun save(config: RuntimeConfig) {
         context.v8CoreDataStore.edit { prefs ->
             prefs[KEY_THREADS] = config.threads.coerceIn(1, 8)
@@ -97,5 +112,8 @@ class SettingsRepository(private val context: Context) {
         val KEY_DIFF_SAMPLER = intPreferencesKey("diffusion_sampler")
         val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
         val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
+        val KEY_HF_TOKEN = stringPreferencesKey("hf_token")
+        val KEY_HF_ENDPOINT = stringPreferencesKey("hf_endpoint")
+        const val DEFAULT_HF_ENDPOINT = "https://huggingface.co"
     }
 }

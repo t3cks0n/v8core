@@ -1,5 +1,6 @@
 package com.v8core.app.ui
 
+import android.util.Log
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -236,7 +237,7 @@ fun V8CoreApp(app: V8CoreApplication) {
             app = app,
             config = config,
             isLlmLoaded = engineMode == EngineMode.LLM && activeModel?.kind == ModelKind.LLM,
-            isBusy = isBusy,
+            modelsViewModel = modelsViewModel,
             onDismiss = { showSettings = false }
         )
     }
@@ -307,26 +308,30 @@ private fun SettingsSheetHost(
     app: V8CoreApplication,
     config: RuntimeConfig,
     isLlmLoaded: Boolean,
-    isBusy: Boolean,
+    modelsViewModel: ModelsViewModel,
     onDismiss: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-
     SettingsSheet(
         currentConfig = config,
         isLlmLoaded = isLlmLoaded,
-        isBusy = isBusy,
         onDismiss = onDismiss,
-        onSave = { updated: RuntimeConfig, reload: Boolean ->
-            scope.launch {
-                app.settingsRepository.save(updated)
-                val current = app.activeModel.value
-                if (reload && current != null && current.kind == ModelKind.LLM) {
-                    app.loadModel(current, overrideConfig = updated)
+        onSaveAndApply = { newConfig: RuntimeConfig, shouldReload: Boolean ->
+            // Always run on app.appScope so dismissing the sheet never cancels save or reload.
+            app.appScope.launch {
+                Log.i(
+                    "v8core_ui",
+                    "saveAndApply threads=${newConfig.threads} power=${newConfig.powerMode} mmap=${newConfig.mmapMode} reload=$shouldReload"
+                )
+                app.settingsRepository.save(newConfig)
+                app.latestConfig = newConfig
+                val active = app.activeModel.value
+                if (shouldReload && active != null && active.kind == ModelKind.LLM) {
+                    modelsViewModel.reloadActiveLlm(newConfig)
                 } else if (app.engine.mode.value == EngineMode.LLM) {
-                    app.engine.updateLlmConfig(updated.toThinkingOverrideJson())
+                    app.engine.updateLlmConfig(newConfig.toThinkingOverrideJson())
                 }
             }
+            onDismiss()
         }
     )
 }

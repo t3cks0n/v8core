@@ -244,6 +244,12 @@ class ChatViewModel(
                         }
                         is LlmEvent.Completed -> {
                             val st = event.stats
+                            val displayAnswer = if (answerBuf.isBlank() && thinkingBuf.isBlank() && st.generatedTokens > 0) {
+                                val hint = st.firstTokenSummary.ifBlank { "no text" }
+                                "[empty · $hint]".also { answerBuf.append(it) }
+                            } else {
+                                answerBuf.toString()
+                            }
                             val msgStats = MessageStats(
                                 promptTokens = st.promptTokens,
                                 genTokens = st.generatedTokens,
@@ -260,7 +266,7 @@ class ChatViewModel(
                             val finalSession = patchAssistant(
                                 assistantId = assistantMsg.id,
                                 thinking = thinkingBuf.toString(),
-                                content = answerBuf.toString(),
+                                content = displayAnswer,
                                 stats = msgStats,
                                 isThinking = false,
                                 liveTokPerSec = msgStats.decodeTokPerSec

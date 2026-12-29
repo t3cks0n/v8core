@@ -1,0 +1,112 @@
+package com.v8core.app
+
+import android.app.Application
+import android.content.ComponentCallbacks2
+import android.util.Log
+import com.v8core.app.data.ChatRepository
+import com.v8core.app.data.InstalledModel
+import com.v8core.app.data.ModelKind
+import com.v8core.app.data.ModelRepository
+import com.v8core.app.data.SettingsRepository
+import com.v8core.app.engine.EngineMode
+import com.v8core.app.engine.MnnInferenceEngine
+import com.v8core.app.engine.RuntimeConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class V8CoreApplication : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var engine: MnnInferenceEngine
+        private set
+    lateinit var settingsRepository: SettingsRepository
+        private set
+    lateinit var modelRepository: ModelRepository
+        private set
+    lateinit var chatRepository: ChatRepository
+        private set
+
+    private val _activeModel = MutableStateFlow<InstalledModel?>(null)
+    val activeModel: StateFlow<InstalledModel?> = _activeModel.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _isLoadingModel = MutableStateFlow(false)
+    val isLoadingModel: StateFlow<Boolean> = _isLoadingModel.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        engine = MnnInferenceEngine()
+        settingsRepository = SettingsRepository(this)
+        modelRepository = ModelRepository(this)
+        chatRepository = ChatRepository(this)
+        modelRepository.ensureDirectories()
+    }
+
+    fun setBusy(busy: Boolean) {
+        _isBusy.value = busy
+    }
+
+    suspend fun loadModel(
+        model: InstalledModel,
+        overrideConfig: RuntimeConfig? = null,
+        diffusionModelType: Int? = null,
+        diffusionMemoryMode: Int? = null
+    ): Boolean {
+        _isLoadingModel.value = true
+        _isBusy.value = true
+        return try {
+            val cfg = overrideConfig ?: settingsRepository.configFlow.first()
+            val ok = when (model.kind) {
+                ModelKind.LLM -> engine.loadLlm(model.configPath, cfg)
+                ModelKind.DIFFUSION -> engine.loadDiffusion(
+                    modelDir = model.path,
+                    modelType = diffusionModelType ?: cfg.diffusionModelType,
+                    memoryMode = diffusionMemoryMode ?: cfg.diffusionMemoryMode
+                )
+            }
+            _activeModel.value = if (ok) model else null
+            ok
+        } finally {
+            _isLoadingModel.value = false
+            _isBusy.value = false
+        }
+    }
+
+    suspend fun unloadActiveModel() {
+        _isBusy.value = true
+        try {
+            engine.unloadAll()
+            _activeModel.value = null
+        } finally {
+            _isBusy.value = false
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            Log.w(TAG, "onTrimMemory level=$level mode=${engine.mode.value} busy=${_isBusy.value}")
+        }
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL &&
+            !_isBusy.value &&
+            engine.mode.value != EngineMode.IDLE
+        ) {
+            Log.w(TAG, "Idle on TRIM_MEMORY_RUNNING_CRITICAL; unloading native engine")
+            appScope.launch {
+                unloadActiveModel()
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "V8CoreApp"
+    }
+}

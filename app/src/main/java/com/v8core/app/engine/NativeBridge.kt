@@ -1,5 +1,7 @@
 package com.v8core.app.engine
 
+import android.util.Log
+
 fun interface TokenBytesCallback {
     fun onTokenBytes(bytes: ByteArray)
 }
@@ -9,6 +11,8 @@ fun interface DiffusionProgressCallback {
 }
 
 object NativeBridge {
+    private const val TAG = "v8core_bridge"
+
     private val libraryOrder = listOf(
         "c++_shared",
         "MNN",
@@ -31,8 +35,12 @@ object NativeBridge {
             } catch (t: Throwable) {
                 loaded = false
                 error = "Failed to load lib$lib.so: ${t.message}"
+                Log.e(TAG, error, t)
                 break
             }
+        }
+        if (loaded) {
+            Log.i(TAG, "Loaded all ${libraryOrder.size} native libraries OK")
         }
         isLoaded = loaded
         loadError = error

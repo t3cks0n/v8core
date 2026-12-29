@@ -1,0 +1,262 @@
+package com.v8core.app.ui.chat
+
+import com.v8core.app.data.ChatMessage
+import com.v8core.app.data.ChatSession
+import com.v8core.app.data.ChatStore
+import com.v8core.app.data.MessageStats
+import com.v8core.app.engine.EngineMode
+import com.v8core.app.engine.InferenceEngine
+import com.v8core.app.engine.LlmEvent
+import com.v8core.app.engine.RuntimeConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class ChatUiState(
+    val sessions: List<ChatSession> = emptyList(),
+    val activeSession: ChatSession = ChatSession(),
+    val inputText: String = "",
+    val isGenerating: Boolean = false,
+    val isThinkingActive: Boolean = false,
+    val liveTokPerSec: Float = 0f,
+    val errorMessage: String? = null
+)
+
+class ChatViewModel(
+    private val engine: InferenceEngine,
+    private val chatStore: ChatStore,
+    private val scope: CoroutineScope,
+    private val configProvider: () -> RuntimeConfig = { RuntimeConfig() },
+    private val onBusyChanged: (Boolean) -> Unit = {}
+) {
+    private val _uiState = MutableStateFlow(ChatUiState())
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    private var generationJob: Job? = null
+
+    init {
+        val existing = chatStore.listSessions()
+        if (existing.isNotEmpty()) {
+            _uiState.value = ChatUiState(
+                sessions = existing,
+                activeSession = existing.first()
+            )
+        } else {
+            val fresh = ChatSession()
+            _uiState.value = ChatUiState(
+                sessions = listOf(fresh),
+                activeSession = fresh
+            )
+        }
+    }
+
+    fun updateInput(text: String) {
+        _uiState.update { it.copy(inputText = text, errorMessage = null) }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun selectSession(id: String) {
+        if (_uiState.value.isGenerating) return
+        val loaded = chatStore.loadSession(id)
+            ?: _uiState.value.sessions.find { it.id == id }
+            ?: return
+        _uiState.update { it.copy(activeSession = loaded, errorMessage = null) }
+    }
+
+    fun newChat() {
+        if (_uiState.value.isGenerating) {
+            stopGeneration()
+        }
+        val fresh = ChatSession(
+            id = UUID.randomUUID().toString(),
+            title = "New Chat",
+            updatedAt = System.currentTimeMillis()
+        )
+        _uiState.update { state ->
+            state.copy(
+                activeSession = fresh,
+                sessions = listOf(fresh) + state.sessions.filterNot { it.id == fresh.id },
+                inputText = "",
+                isThinkingActive = false,
+                liveTokPerSec = 0f,
+                errorMessage = null
+            )
+        }
+        scope.launch {
+            engine.resetLlm()
+        }
+    }
+
+    fun deleteSession(id: String) {
+        chatStore.deleteSession(id)
+        _uiState.update { state ->
+            val remaining = state.sessions.filterNot { it.id == id }
+            val nextActive = if (state.activeSession.id == id) {
+                remaining.firstOrNull() ?: ChatSession()
+            } else {
+                state.activeSession
+            }
+            val nextSessions = if (remaining.isEmpty()) listOf(nextActive) else remaining
+            state.copy(sessions = nextSessions, activeSession = nextActive)
+        }
+    }
+
+    fun resetKvCache() {
+        if (_uiState.value.isGenerating) return
+        scope.launch {
+            engine.resetLlm()
+        }
+    }
+
+    fun sendMessage(overridePrompt: String? = null) {
+        if (_uiState.value.isGenerating) return
+        val prompt = (overridePrompt ?: _uiState.value.inputText).trim()
+        if (prompt.isEmpty()) return
+
+        if (engine.mode.value != EngineMode.LLM) {
+            _uiState.update { it.copy(errorMessage = "Load an LLM model first in the Models tab.") }
+            return
+        }
+
+        val userMsg = ChatMessage(role = "user", content = prompt)
+        val assistantMsg = ChatMessage(role = "assistant")
+        val now = System.currentTimeMillis()
+
+        val updatedSession = _uiState.value.activeSession.let { s ->
+            val title = if (s.messages.isEmpty()) prompt.take(36) else s.title
+            s.copy(
+                title = title,
+                updatedAt = now,
+                messages = s.messages + userMsg + assistantMsg
+            )
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                activeSession = updatedSession,
+                sessions = mergeSession(state.sessions, updatedSession),
+                inputText = "",
+                isGenerating = true,
+                isThinkingActive = false,
+                liveTokPerSec = 0f,
+                errorMessage = null
+            )
+        }
+        onBusyChanged(true)
+
+        val thinkingBuf = StringBuilder()
+        val answerBuf = StringBuilder()
+        val startNs = System.nanoTime()
+        var approxChunks = 0
+
+        generationJob = scope.launch {
+            try {
+                val maxTokens = configProvider().maxNewTokens
+                engine.generateLlm(prompt, maxNewTokens = maxTokens).collect { event ->
+                    when (event) {
+                        is LlmEvent.ThinkingDelta -> {
+                            thinkingBuf.append(event.text)
+                            approxChunks++
+                            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000f).coerceAtLeast(0.05f)
+                            patchAssistant(
+                                assistantId = assistantMsg.id,
+                                thinking = thinkingBuf.toString(),
+                                content = answerBuf.toString(),
+                                stats = null,
+                                isThinking = true,
+                                liveTokPerSec = approxChunks / elapsedSec
+                            )
+                        }
+                        is LlmEvent.AnswerDelta -> {
+                            answerBuf.append(event.text)
+                            approxChunks++
+                            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000f).coerceAtLeast(0.05f)
+                            patchAssistant(
+                                assistantId = assistantMsg.id,
+                                thinking = thinkingBuf.toString(),
+                                content = answerBuf.toString(),
+                                stats = null,
+                                isThinking = false,
+                                liveTokPerSec = approxChunks / elapsedSec
+                            )
+                        }
+                        is LlmEvent.Completed -> {
+                            val msgStats = MessageStats(
+                                promptTokens = event.stats.promptTokens,
+                                genTokens = event.stats.generatedTokens,
+                                prefillMs = event.stats.prefillMs,
+                                decodeTokPerSec = event.stats.decodeTokensPerSecond,
+                                cancelled = event.stats.cancelled
+                            )
+                            val finalSession = patchAssistant(
+                                assistantId = assistantMsg.id,
+                                thinking = thinkingBuf.toString(),
+                                content = answerBuf.toString(),
+                                stats = msgStats,
+                                isThinking = false,
+                                liveTokPerSec = msgStats.decodeTokPerSec
+                            )
+                            if (finalSession != null) {
+                                chatStore.saveSession(finalSession)
+                            }
+                        }
+                        is LlmEvent.Failed -> {
+                            _uiState.update { it.copy(errorMessage = event.message) }
+                        }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, isThinkingActive = false) }
+                onBusyChanged(false)
+            }
+        }
+    }
+
+    fun stopGeneration() {
+        engine.stopLlm()
+    }
+
+    private fun patchAssistant(
+        assistantId: String,
+        thinking: String,
+        content: String,
+        stats: MessageStats?,
+        isThinking: Boolean,
+        liveTokPerSec: Float
+    ): ChatSession? {
+        var result: ChatSession? = null
+        _uiState.update { state ->
+            val updatedMessages = state.activeSession.messages.map { msg ->
+                if (msg.id == assistantId) {
+                    msg.copy(thinking = thinking, content = content, stats = stats)
+                } else {
+                    msg
+                }
+            }
+            val updatedSession = state.activeSession.copy(
+                updatedAt = System.currentTimeMillis(),
+                messages = updatedMessages
+            )
+            result = updatedSession
+            state.copy(
+                activeSession = updatedSession,
+                sessions = mergeSession(state.sessions, updatedSession),
+                isThinkingActive = isThinking,
+                liveTokPerSec = liveTokPerSec
+            )
+        }
+        return result
+    }
+
+    private fun mergeSession(list: List<ChatSession>, session: ChatSession): List<ChatSession> =
+        (listOf(session) + list.filterNot { it.id == session.id })
+            .sortedByDescending { it.updatedAt }
+}

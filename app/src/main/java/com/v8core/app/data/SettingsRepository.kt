@@ -1,0 +1,58 @@
+package com.v8core.app.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.v8core.app.engine.RuntimeConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.v8CoreDataStore: DataStore<Preferences> by preferencesDataStore(name = "v8core_settings")
+
+class SettingsRepository(private val context: Context) {
+    val configFlow: Flow<RuntimeConfig> = context.v8CoreDataStore.data.map { prefs ->
+        RuntimeConfig(
+            threads = (prefs[KEY_THREADS] ?: 4).coerceIn(1, 8),
+            useMmap = prefs[KEY_USE_MMAP] ?: true,
+            maxNewTokens = (prefs[KEY_MAX_NEW_TOKENS] ?: 512).coerceIn(64, 2048),
+            temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0.0f, 1.5f),
+            topP = (prefs[KEY_TOP_P] ?: 0.9f).coerceIn(0.1f, 1.0f),
+            systemPrompt = prefs[KEY_SYSTEM_PROMPT] ?: RuntimeConfig.DEFAULT_SYSTEM_PROMPT,
+            diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: 0).coerceIn(0, 2),
+            diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 6).coerceIn(1, 30),
+            diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: 0).coerceIn(0, 2)
+        )
+    }
+
+    suspend fun save(config: RuntimeConfig) {
+        context.v8CoreDataStore.edit { prefs ->
+            prefs[KEY_THREADS] = config.threads.coerceIn(1, 8)
+            prefs[KEY_USE_MMAP] = config.useMmap
+            prefs[KEY_MAX_NEW_TOKENS] = config.maxNewTokens.coerceIn(64, 2048)
+            prefs[KEY_TEMPERATURE] = config.temperature.coerceIn(0.0f, 1.5f)
+            prefs[KEY_TOP_P] = config.topP.coerceIn(0.1f, 1.0f)
+            prefs[KEY_SYSTEM_PROMPT] = config.systemPrompt
+            prefs[KEY_DIFF_MEMORY_MODE] = config.diffusionMemoryMode.coerceIn(0, 2)
+            prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 30)
+            prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
+        }
+    }
+
+    private companion object {
+        val KEY_THREADS = intPreferencesKey("threads")
+        val KEY_USE_MMAP = booleanPreferencesKey("use_mmap")
+        val KEY_MAX_NEW_TOKENS = intPreferencesKey("max_new_tokens")
+        val KEY_TEMPERATURE = floatPreferencesKey("temperature")
+        val KEY_TOP_P = floatPreferencesKey("top_p")
+        val KEY_SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
+        val KEY_DIFF_MEMORY_MODE = intPreferencesKey("diffusion_memory_mode")
+        val KEY_DIFF_STEPS = intPreferencesKey("diffusion_steps")
+        val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
+    }
+}

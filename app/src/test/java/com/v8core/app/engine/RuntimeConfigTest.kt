@@ -7,47 +7,53 @@ import org.junit.Test
 
 class RuntimeConfigTest {
     @Test
-    fun verifiesHelioG36DefaultsAndOverrideJson() {
+    fun verifiesAutoMmapThresholdAndOverrideJson() {
         val config = RuntimeConfig()
         assertEquals(4, config.threads)
         assertEquals("high", config.powerMode)
-        assertFalse(config.useMmap)
+        assertEquals(MmapMode.AUTO, config.mmapMode)
         assertEquals(512, config.maxNewTokens)
         assertEquals(0.7f, config.temperature, 0.0001f)
         assertEquals(0.9f, config.topP, 0.0001f)
         assertFalse(config.enableThinking)
+        assertTrue(config.verboseTelemetry)
         assertFalse(config.immersiveFullscreen)
         assertEquals(MemoryMode.LOW_RAM, config.diffusionMemoryMode)
-        assertEquals(6, config.diffusionSteps)
+        assertEquals(4, config.diffusionSteps)
+        assertEquals(DiffusionSampler.LCM, config.diffusionSampler)
 
-        val json = config.toMnnOverrideJson()
-        assertTrue(json.contains("\"thread_num\":4"))
-        assertTrue(json.contains("\"power\":\"high\""))
-        assertTrue(json.contains("\"use_mmap\":false"))
-        assertTrue(json.contains("\"reuse_kv\":true"))
-        assertTrue(json.contains("\"max_new_tokens\":512"))
-        assertTrue(json.contains("\"temperature\":0.7000"))
-        assertTrue(json.contains("\"topP\":0.9000"))
-        assertTrue(json.contains("\"backend_type\":\"cpu\""))
-        assertTrue(json.contains("\"jinja\":{\"context\":{\"enable_thinking\":false}}"))
+        assertFalse(config.resolveUseMmap(926.6f))
+        assertTrue(config.resolveUseMmap(2400f))
+
+        val smallJson = config.toMnnOverrideJson(modelSizeMb = 926.6f, tmpPath = "/data/cache/mnn")
+        assertTrue(smallJson.contains("\"power\":\"high\""))
+        assertTrue(smallJson.contains("\"use_mmap\":false"))
+        assertFalse(smallJson.contains("kvcache_mmap"))
+        assertTrue(smallJson.contains("\"reuse_kv\":true"))
+        assertTrue(smallJson.contains("\"jinja\":{\"context\":{\"enable_thinking\":false}}"))
+
+        val largeJson = config.toMnnOverrideJson(
+            modelSizeMb = 2500f,
+            tmpPath = "/data/cache/mnn",
+            supportsThinking = false,
+            allowReuseKv = false
+        )
+        assertTrue(largeJson.contains("\"use_mmap\":true"))
+        assertTrue(largeJson.contains("\"kvcache_mmap\":true"))
+        assertTrue(largeJson.contains("\"tmp_path\":\"/data/cache/mnn\""))
+        assertTrue(largeJson.contains("\"reuse_kv\":false"))
+        assertFalse(largeJson.contains("enable_thinking"))
     }
 
     @Test
-    fun verifiesThinkingOverrideJsonAndG36Preset() {
-        val opt = RuntimeConfig.helioG36Optimal(immersiveFullscreen = true)
-        assertEquals("high", opt.powerMode)
-        assertFalse(opt.useMmap)
-        assertFalse(opt.enableThinking)
-        assertTrue(opt.immersiveFullscreen)
-
-        val thinkJson = opt.copy(enableThinking = true).toThinkingOverrideJson()
-        assertEquals("{\"jinja\":{\"context\":{\"enable_thinking\":true}}}", thinkJson)
-    }
-
-    @Test
-    fun verifiesMnnDiffusionMemoryModeConstants() {
+    fun verifiesDiffusionSamplersAndMemoryModeConstants() {
         assertEquals(0, MemoryMode.LOW_RAM)
         assertEquals(2, MemoryMode.BALANCED)
         assertEquals(1, MemoryMode.FAST)
+        assertEquals(0, DiffusionSampler.PNDM)
+        assertEquals(1, DiffusionSampler.EULER)
+        assertEquals(2, DiffusionSampler.EULER_A)
+        assertEquals(3, DiffusionSampler.DPM_PP_2M)
+        assertEquals(4, DiffusionSampler.LCM)
     }
 }

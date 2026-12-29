@@ -1,76 +1,191 @@
 package com.v8core.app.engine
 
-data class ParsedThinkChunk(
-    val thinking: String = "",
-    val answer: String = ""
-)
+/**
+ * Streaming Chain-of-Thought parser supporting:
+ * - <think>...</think> (Qwen3, DeepSeek, MiniCPM)
+ * - <thought>...</thought> and <|thought|>...<|/thought|> (Gemma 4 / reasoning variants)
+ * - <|channel>thought ... <channel|> (Gemma 4 channel CoT)
+ * - [THINK]...[/THINK]
+ * - Implicit-open CoT (when the model's Jinja template injected <think> into the prompt
+ *   so generation starts mid-thought and emits only the closing tag).
+ */
+class ThinkBlockParser(
+    private var assumeImplicitOpen: Boolean = false,
+) {
+    private val raw = StringBuilder()
+    private val thinkingBuf = StringBuilder()
+    private val answerBuf = StringBuilder()
+    private var state = if (assumeImplicitOpen) State.IN_THINK else State.NORMAL
+    private var activeCloseTag: String? = if (assumeImplicitOpen) "</think>" else null
+    private var pending = StringBuilder()
+    private var sawExplicitThink = false
 
-class ThinkBlockParser {
-    private val buffer = StringBuilder()
-    private var inThinking = false
+    private enum class State { NORMAL, IN_THINK, AFTER_THINK }
 
-    fun feed(chunk: String): ParsedThinkChunk {
-        if (chunk.isEmpty()) return ParsedThinkChunk()
-        buffer.append(chunk)
-        val thinking = StringBuilder()
-        val answer = StringBuilder()
+    data class Snapshot(
+        val thinking: String,
+        val answer: String,
+        val isThinkingActive: Boolean,
+    )
 
-        while (buffer.isNotEmpty()) {
-            val tag = if (inThinking) CLOSE_TAG else OPEN_TAG
-            val target = if (inThinking) thinking else answer
-            val idx = buffer.indexOf(tag)
-            if (idx >= 0) {
-                target.append(buffer, 0, idx)
-                buffer.delete(0, idx + tag.length)
-                inThinking = !inThinking
-            } else {
-                val hold = partialTagSuffixLength(buffer, tag)
-                val emitLen = buffer.length - hold
-                if (emitLen > 0) {
-                    target.append(buffer, 0, emitLen)
-                    buffer.delete(0, emitLen)
+    companion object {
+        private val TAG_PAIRS = listOf(
+            "<think>" to "</think>",
+            "<thought>" to "</thought>",
+            "<|thought|>" to "<|/thought|>",
+            "<|channel>thought" to "<channel|>",
+            "[THINK]" to "[/THINK]",
+        )
+        private val ALL_CLOSE_TAGS = TAG_PAIRS.map { it.second }
+        private val ALL_OPEN_TAGS = TAG_PAIRS.map { it.first }
+    }
+
+    fun reset(implicitOpen: Boolean = false) {
+        assumeImplicitOpen = implicitOpen
+        raw.clear()
+        thinkingBuf.clear()
+        answerBuf.clear()
+        pending.clear()
+        sawExplicitThink = false
+        state = if (implicitOpen) State.IN_THINK else State.NORMAL
+        activeCloseTag = if (implicitOpen) "</think>" else null
+    }
+
+    fun append(chunk: String): Snapshot {
+        if (chunk.isEmpty()) return snapshot()
+        raw.append(chunk)
+        pending.append(chunk)
+        processPending(flushAll = false)
+        return snapshot()
+    }
+
+    fun finish(): Snapshot {
+        processPending(flushAll = true)
+        if (state == State.IN_THINK && assumeImplicitOpen && !sawExplicitThink && answerBuf.isEmpty()) {
+            // Model never emitted </think> despite implicitOpen; keep as answer so reply isn't hidden
+            answerBuf.append(thinkingBuf)
+            thinkingBuf.clear()
+            state = State.NORMAL
+        }
+        return snapshot()
+    }
+
+    fun snapshot(): Snapshot = Snapshot(
+        thinking = thinkingBuf.toString().trimStart('\n'),
+        answer = answerBuf.toString().trimStart('\n'),
+        isThinkingActive = state == State.IN_THINK,
+    )
+
+    private fun processPending(flushAll: Boolean) {
+        while (pending.isNotEmpty()) {
+            val text = pending.toString()
+            when (state) {
+                State.NORMAL -> {
+                    // Check for any explicit open tag first
+                    val openMatch = findEarliest(text, ALL_OPEN_TAGS)
+                    // Also check for an orphan close tag (implicit-open CoT from prompt template)
+                    val closeMatch = findEarliest(text, ALL_CLOSE_TAGS)
+
+                    if (openMatch != null && (closeMatch == null || openMatch.first <= closeMatch.first)) {
+                        answerBuf.append(text.substring(0, openMatch.first))
+                        pending.delete(0, openMatch.first + openMatch.second.length)
+                        activeCloseTag = TAG_PAIRS.first { it.first == openMatch.second }.second
+                        sawExplicitThink = true
+                        state = State.IN_THINK
+                        continue
+                    }
+                    if (closeMatch != null) {
+                        // Retroactively move earlier answer text into thinking block!
+                        thinkingBuf.append(answerBuf)
+                        answerBuf.clear()
+                        thinkingBuf.append(text.substring(0, closeMatch.first))
+                        pending.delete(0, closeMatch.first + closeMatch.second.length)
+                        sawExplicitThink = true
+                        state = State.AFTER_THINK
+                        continue
+                    }
+                    val keep = if (flushAll) 0 else trailingTagPrefixLength(text, ALL_OPEN_TAGS + ALL_CLOSE_TAGS)
+                    val emitLen = text.length - keep
+                    if (emitLen > 0) {
+                        answerBuf.append(text.substring(0, emitLen))
+                        pending.delete(0, emitLen)
+                    } else {
+                        break
+                    }
                 }
-                break
+
+                State.IN_THINK -> {
+                    val targets = if (activeCloseTag != null && !assumeImplicitOpen) {
+                        listOf(activeCloseTag!!)
+                    } else {
+                        ALL_CLOSE_TAGS
+                    }
+                    val closeMatch = findEarliest(text, targets)
+                    if (closeMatch != null) {
+                        thinkingBuf.append(text.substring(0, closeMatch.first))
+                        pending.delete(0, closeMatch.first + closeMatch.second.length)
+                        sawExplicitThink = true
+                        state = State.AFTER_THINK
+                        continue
+                    }
+                    val keep = if (flushAll) 0 else trailingTagPrefixLength(text, targets)
+                    val emitLen = text.length - keep
+                    if (emitLen > 0) {
+                        thinkingBuf.append(text.substring(0, emitLen))
+                        pending.delete(0, emitLen)
+                    } else {
+                        break
+                    }
+                }
+
+                State.AFTER_THINK -> {
+                    // Allow a second thinking block if a multi-turn or re-think tag appears
+                    val openMatch = findEarliest(text, ALL_OPEN_TAGS)
+                    if (openMatch != null) {
+                        answerBuf.append(text.substring(0, openMatch.first))
+                        pending.delete(0, openMatch.first + openMatch.second.length)
+                        activeCloseTag = TAG_PAIRS.first { it.first == openMatch.second }.second
+                        sawExplicitThink = true
+                        state = State.IN_THINK
+                        continue
+                    }
+                    val keep = if (flushAll) 0 else trailingTagPrefixLength(text, ALL_OPEN_TAGS)
+                    val emitLen = text.length - keep
+                    if (emitLen > 0) {
+                        answerBuf.append(text.substring(0, emitLen))
+                        pending.delete(0, emitLen)
+                    } else {
+                        break
+                    }
+                }
             }
         }
-        return ParsedThinkChunk(thinking.toString(), answer.toString())
     }
 
-    fun finish(): ParsedThinkChunk {
-        if (buffer.isEmpty()) {
-            inThinking = false
-            return ParsedThinkChunk()
+    private fun findEarliest(text: String, tags: List<String>): Pair<Int, String>? {
+        var bestIdx = Int.MAX_VALUE
+        var bestTag: String? = null
+        for (tag in tags) {
+            val idx = text.indexOf(tag)
+            if (idx in 0 until bestIdx) {
+                bestIdx = idx
+                bestTag = tag
+            }
         }
-        val leftover = buffer.toString()
-        buffer.setLength(0)
-        val wasThinking = inThinking
-        inThinking = false
-        return if (wasThinking) ParsedThinkChunk(thinking = leftover) else ParsedThinkChunk(answer = leftover)
+        return bestTag?.let { bestIdx to it }
     }
 
-    fun reset() {
-        buffer.setLength(0)
-        inThinking = false
-    }
-
-    private fun partialTagSuffixLength(text: CharSequence, tag: String): Int {
-        val maxCheck = minOf(text.length, tag.length - 1)
-        for (len in maxCheck downTo 1) {
-            var match = true
-            val start = text.length - len
-            for (i in 0 until len) {
-                if (text[start + i] != tag[i]) {
-                    match = false
+    private fun trailingTagPrefixLength(text: String, tags: List<String>): Int {
+        var maxPrefix = 0
+        for (tag in tags) {
+            val maxCheck = minOf(text.length, tag.length - 1)
+            for (len in maxCheck downTo 1) {
+                if (len > maxPrefix && text.regionMatches(text.length - len, tag, 0, len)) {
+                    maxPrefix = len
                     break
                 }
             }
-            if (match) return len
         }
-        return 0
-    }
-
-    private companion object {
-        const val OPEN_TAG = "<think>"
-        const val CLOSE_TAG = "</think>"
+        return maxPrefix
     }
 }

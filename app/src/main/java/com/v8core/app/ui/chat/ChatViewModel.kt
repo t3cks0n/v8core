@@ -25,7 +25,15 @@ data class ChatUiState(
     val inputText: String = "",
     val isGenerating: Boolean = false,
     val isThinkingActive: Boolean = false,
+    val telemetryPhase: String = "",
+    val livePromptChars: Int = 0,
+    val liveGenTokens: Int = 0,
+    val liveMaxTokens: Int = 512,
+    val liveTtftMs: Long = 0L,
+    val liveElapsedMs: Long = 0L,
     val liveTokPerSec: Float = 0f,
+    val liveEtaSec: Int = 0,
+    val liveRssMb: Int = 0,
     val errorMessage: String? = null
 )
 
@@ -92,7 +100,12 @@ class ChatViewModel(
                 sessions = listOf(fresh) + state.sessions.filterNot { it.id == fresh.id },
                 inputText = "",
                 isThinkingActive = false,
+                telemetryPhase = "",
+                liveGenTokens = 0,
+                liveTtftMs = 0L,
+                liveElapsedMs = 0L,
                 liveTokPerSec = 0f,
+                liveEtaSec = 0,
                 errorMessage = null
             )
         }
@@ -132,6 +145,7 @@ class ChatViewModel(
             return
         }
 
+        val maxTokens = configProvider().maxNewTokens
         val userMsg = ChatMessage(role = "user", content = prompt)
         val assistantMsg = ChatMessage(role = "assistant")
         val now = System.currentTimeMillis()
@@ -152,7 +166,14 @@ class ChatViewModel(
                 inputText = "",
                 isGenerating = true,
                 isThinkingActive = false,
+                telemetryPhase = "PREFILL",
+                livePromptChars = prompt.length,
+                liveGenTokens = 0,
+                liveMaxTokens = maxTokens,
+                liveTtftMs = 0L,
+                liveElapsedMs = 0L,
                 liveTokPerSec = 0f,
+                liveEtaSec = 0,
                 errorMessage = null
             )
         }
@@ -165,7 +186,6 @@ class ChatViewModel(
 
         generationJob = scope.launch {
             try {
-                val maxTokens = configProvider().maxNewTokens
                 engine.generateLlm(prompt, maxNewTokens = maxTokens).collect { event ->
                     when (event) {
                         is LlmEvent.ThinkingDelta -> {
@@ -194,13 +214,48 @@ class ChatViewModel(
                                 liveTokPerSec = approxChunks / elapsedSec
                             )
                         }
+                        is LlmEvent.ContentReplaced -> {
+                            thinkingBuf.clear()
+                            thinkingBuf.append(event.thinking)
+                            answerBuf.clear()
+                            answerBuf.append(event.answer)
+                            patchAssistant(
+                                assistantId = assistantMsg.id,
+                                thinking = event.thinking,
+                                content = event.answer,
+                                stats = null,
+                                isThinking = event.isThinkingActive,
+                                liveTokPerSec = _uiState.value.liveTokPerSec
+                            )
+                        }
+                        is LlmEvent.Progress -> {
+                            _uiState.update { state ->
+                                state.copy(
+                                    telemetryPhase = event.phase,
+                                    livePromptChars = event.promptChars,
+                                    liveGenTokens = event.generatedTokens,
+                                    liveTtftMs = event.ttftMs,
+                                    liveElapsedMs = event.elapsedMs,
+                                    liveTokPerSec = if (event.decodeTokPerSec > 0f) event.decodeTokPerSec else state.liveTokPerSec,
+                                    liveEtaSec = event.etaSec,
+                                    liveRssMb = event.rssMb
+                                )
+                            }
+                        }
                         is LlmEvent.Completed -> {
+                            val st = event.stats
                             val msgStats = MessageStats(
-                                promptTokens = event.stats.promptTokens,
-                                genTokens = event.stats.generatedTokens,
-                                prefillMs = event.stats.prefillMs,
-                                decodeTokPerSec = event.stats.decodeTokensPerSecond,
-                                cancelled = event.stats.cancelled
+                                promptTokens = st.promptTokens,
+                                genTokens = st.generatedTokens,
+                                prefillMs = st.prefillMs,
+                                decodeMs = st.decodeMs,
+                                ttftMs = st.ttftMs,
+                                prefillTokPerSec = st.prefillTokensPerSecond,
+                                decodeTokPerSec = st.decodeTokensPerSecond,
+                                totalMs = st.totalMs,
+                                rssMb = st.rssMb,
+                                stopReason = st.stopReason.label,
+                                cancelled = st.cancelled
                             )
                             val finalSession = patchAssistant(
                                 assistantId = assistantMsg.id,
@@ -220,7 +275,13 @@ class ChatViewModel(
                     }
                 }
             } finally {
-                _uiState.update { it.copy(isGenerating = false, isThinkingActive = false) }
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        isThinkingActive = false,
+                        telemetryPhase = ""
+                    )
+                }
                 onBusyChanged(false)
             }
         }

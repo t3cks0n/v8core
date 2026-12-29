@@ -150,13 +150,21 @@ private:
     const MNN::Transformer::LlmContext* mCtx;
 };
 
-jlongArray makeStatsArray(JNIEnv* env, jlong promptLen, jlong genLen, jlong prefillUs, jlong decodeUs, jlong cancelled) {
-    jlongArray out = env->NewLongArray(5);
+jlongArray makeStatsArray(
+    JNIEnv* env,
+    jlong promptLen,
+    jlong genLen,
+    jlong prefillUs,
+    jlong decodeUs,
+    jlong sampleUs,
+    jlong cancelled,
+    jlong stopReason) {
+    jlongArray out = env->NewLongArray(7);
     if (!out) {
         return nullptr;
     }
-    const jlong values[5] = {promptLen, genLen, prefillUs, decodeUs, cancelled};
-    env->SetLongArrayRegion(out, 0, 5, values);
+    const jlong values[7] = {promptLen, genLen, prefillUs, decodeUs, sampleUs, cancelled, stopReason};
+    env->SetLongArrayRegion(out, 0, 7, values);
     return out;
 }
 
@@ -353,7 +361,7 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     if (!g_llm) {
         LOGE("nativeLlmGenerate: LLM not loaded");
-        return makeStatsArray(env, 0, 0, 0, 0, 0);
+        return makeStatsArray(env, 0, 0, 0, 0, 0, 0, 3);
     }
 
     jmethodID onTokenBytes = nullptr;
@@ -368,7 +376,7 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
                 env->ExceptionClear();
             }
             LOGE("nativeLlmGenerate: callback missing onTokenBytes(byte[])");
-            return makeStatsArray(env, 0, 0, 0, 0, 0);
+            return makeStatsArray(env, 0, 0, 0, 0, 0, 0, 3);
         }
     }
 
@@ -385,9 +393,18 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
     g_llm->response(prompt, &os, "", limit);
 
     const auto* ctx = g_llm->getContext();
-    const jlong cancelled = g_cancel.load(std::memory_order_acquire) ? 1L : 0L;
+    const bool cancelledFlag = g_cancel.load(std::memory_order_acquire);
+    const jlong cancelled = cancelledFlag ? 1L : 0L;
     if (!ctx) {
-        return makeStatsArray(env, 0, 0, 0, 0, cancelled);
+        return makeStatsArray(env, 0, 0, 0, 0, 0, cancelled, cancelledFlag ? 2L : 3L);
+    }
+    jlong stopReason = 3L;
+    if (cancelledFlag || ctx->status == MNN::Transformer::LlmStatus::USER_CANCEL) {
+        stopReason = 2L;
+    } else if (ctx->status == MNN::Transformer::LlmStatus::NORMAL_FINISHED) {
+        stopReason = 0L;
+    } else if (ctx->status == MNN::Transformer::LlmStatus::MAX_TOKENS_FINISHED) {
+        stopReason = 1L;
     }
     return makeStatsArray(
         env,
@@ -395,7 +412,9 @@ Java_com_v8core_app_engine_NativeBridge_nativeLlmGenerate(
         static_cast<jlong>(ctx->gen_seq_len),
         static_cast<jlong>(ctx->prefill_us),
         static_cast<jlong>(ctx->decode_us),
-        cancelled
+        static_cast<jlong>(ctx->sample_us),
+        cancelled,
+        stopReason
     );
 }
 
@@ -435,6 +454,17 @@ Java_com_v8core_app_engine_NativeBridge_nativeLoadDiffusion(
     g_diffusion_dir = modelDir;
     LOGI("nativeLoadDiffusion: loaded %s (type=%d mem=%d)", modelDir.c_str(), g_diffusion_type, static_cast<int>(memoryMode));
     return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_v8core_app_engine_NativeBridge_nativeDiffusionSetSampler(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint samplerId) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    if (g_diffusion) {
+        g_diffusion->setSampler(static_cast<int>(samplerId));
+    }
 }
 
 JNIEXPORT jboolean JNICALL

@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.v8core.app.engine.DiffusionModelTypes
+import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.MemoryMode
+import com.v8core.app.engine.MmapMode
 import com.v8core.app.engine.RuntimeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,18 +22,22 @@ private val Context.v8CoreDataStore: DataStore<Preferences> by preferencesDataSt
 
 class SettingsRepository(private val context: Context) {
     val configFlow: Flow<RuntimeConfig> = context.v8CoreDataStore.data.map { prefs ->
+        val rawMmap = prefs[KEY_MMAP_MODE] ?: MmapMode.AUTO.name
+        val mmapMode = MmapMode.entries.firstOrNull { it.name == rawMmap } ?: MmapMode.AUTO
         RuntimeConfig(
             threads = (prefs[KEY_THREADS] ?: 4).coerceIn(1, 8),
             powerMode = prefs[KEY_POWER_MODE] ?: "high",
-            useMmap = prefs[KEY_USE_MMAP] ?: false,
+            mmapMode = mmapMode,
             maxNewTokens = (prefs[KEY_MAX_NEW_TOKENS] ?: 512).coerceIn(64, 2048),
             temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0.0f, 1.5f),
             topP = (prefs[KEY_TOP_P] ?: 0.9f).coerceIn(0.1f, 1.0f),
             systemPrompt = prefs[KEY_SYSTEM_PROMPT] ?: RuntimeConfig.DEFAULT_SYSTEM_PROMPT,
             enableThinking = prefs[KEY_ENABLE_THINKING] ?: false,
+            verboseTelemetry = prefs[KEY_VERBOSE_TELEMETRY] ?: true,
             immersiveFullscreen = prefs[KEY_IMMERSIVE_FULLSCREEN] ?: false,
             diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: MemoryMode.LOW_RAM).coerceIn(0, 2),
-            diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 6).coerceIn(1, 50),
+            diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 4).coerceIn(1, 20),
+            diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 4),
             diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2)
         )
     }
@@ -44,15 +50,17 @@ class SettingsRepository(private val context: Context) {
         context.v8CoreDataStore.edit { prefs ->
             prefs[KEY_THREADS] = config.threads.coerceIn(1, 8)
             prefs[KEY_POWER_MODE] = if (config.powerMode == "normal" || config.powerMode == "low") config.powerMode else "high"
-            prefs[KEY_USE_MMAP] = config.useMmap
+            prefs[KEY_MMAP_MODE] = config.mmapMode.name
             prefs[KEY_MAX_NEW_TOKENS] = config.maxNewTokens.coerceIn(64, 2048)
             prefs[KEY_TEMPERATURE] = config.temperature.coerceIn(0.0f, 1.5f)
             prefs[KEY_TOP_P] = config.topP.coerceIn(0.1f, 1.0f)
             prefs[KEY_SYSTEM_PROMPT] = config.systemPrompt
             prefs[KEY_ENABLE_THINKING] = config.enableThinking
+            prefs[KEY_VERBOSE_TELEMETRY] = config.verboseTelemetry
             prefs[KEY_IMMERSIVE_FULLSCREEN] = config.immersiveFullscreen
             prefs[KEY_DIFF_MEMORY_MODE] = config.diffusionMemoryMode.coerceIn(0, 2)
-            prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 50)
+            prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 20)
+            prefs[KEY_DIFF_SAMPLER] = config.diffusionSampler.coerceIn(0, 4)
             prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
         }
     }
@@ -76,15 +84,17 @@ class SettingsRepository(private val context: Context) {
     private companion object {
         val KEY_THREADS = intPreferencesKey("threads")
         val KEY_POWER_MODE = stringPreferencesKey("power_mode")
-        val KEY_USE_MMAP = booleanPreferencesKey("use_mmap")
+        val KEY_MMAP_MODE = stringPreferencesKey("mmap_mode")
         val KEY_MAX_NEW_TOKENS = intPreferencesKey("max_new_tokens")
         val KEY_TEMPERATURE = floatPreferencesKey("temperature")
         val KEY_TOP_P = floatPreferencesKey("top_p")
         val KEY_SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
         val KEY_ENABLE_THINKING = booleanPreferencesKey("enable_thinking")
+        val KEY_VERBOSE_TELEMETRY = booleanPreferencesKey("verbose_telemetry")
         val KEY_IMMERSIVE_FULLSCREEN = booleanPreferencesKey("immersive_fullscreen")
         val KEY_DIFF_MEMORY_MODE = intPreferencesKey("diffusion_memory_mode")
         val KEY_DIFF_STEPS = intPreferencesKey("diffusion_steps")
+        val KEY_DIFF_SAMPLER = intPreferencesKey("diffusion_sampler")
         val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
         val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
     }

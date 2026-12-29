@@ -63,6 +63,8 @@ object NativeBridge {
         memoryMode: Int
     ): Boolean
 
+    external fun nativeDiffusionSetSampler(samplerId: Int)
+
     external fun nativeDiffusionRun(
         prompt: String,
         outputPath: String,

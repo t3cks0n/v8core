@@ -108,12 +108,30 @@ fun V8CoreApp(app: V8CoreApplication) {
                 app.appScope.launch {
                     app.settingsRepository.save(app.latestConfig.copy(diffusionMemoryMode = mode))
                 }
+            },
+            onSamplerChanged = { samplerId ->
+                app.appScope.launch {
+                    app.settingsRepository.save(app.latestConfig.copy(diffusionSampler = samplerId))
+                }
+            },
+            onStepsChanged = { steps ->
+                app.appScope.launch {
+                    app.settingsRepository.save(app.latestConfig.copy(diffusionSteps = steps))
+                }
             }
         )
     }
 
     val modelsViewModel = remember(app) {
         ModelsViewModel(app = app, scope = app.appScope)
+    }
+
+    val unloadEngine: () -> Unit = remember(app) {
+        {
+            app.appScope.launch {
+                app.unloadActiveModel()
+            }
+        }
     }
 
     val navigateToTab: (V8Tab) -> Unit = remember(pagerState, scope) {
@@ -179,7 +197,9 @@ fun V8CoreApp(app: V8CoreApplication) {
                         activeLlmName = activeModel?.takeIf { it.kind == ModelKind.LLM }?.name,
                         isLoadingModel = isLoadingModel,
                         thinkingEnabled = config.enableThinking,
+                        verboseTelemetry = config.verboseTelemetry,
                         onToggleThinking = toggleThinking,
+                        onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) },
                         onOpenSettings = { showSettings = true }
                     )
@@ -187,6 +207,7 @@ fun V8CoreApp(app: V8CoreApplication) {
                         viewModel = diffusionViewModel,
                         engineMode = engineMode,
                         activeDiffusionModel = activeModel?.takeIf { it.kind == ModelKind.DIFFUSION },
+                        onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) }
                     )
                     V8Tab.MODELS -> ModelsScreen(

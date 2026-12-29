@@ -6,7 +6,12 @@ import kotlinx.coroutines.flow.StateFlow
 interface InferenceEngine {
     val mode: StateFlow<EngineMode>
 
-    suspend fun loadLlm(configPath: String, config: RuntimeConfig = RuntimeConfig()): Boolean
+    suspend fun loadLlm(
+        configPath: String,
+        config: RuntimeConfig = RuntimeConfig(),
+        modelSizeMb: Float = 0f,
+        tmpPath: String = ""
+    ): Boolean
 
     suspend fun updateLlmConfig(overrideJson: String): Boolean = false
 
@@ -30,15 +35,17 @@ interface InferenceEngine {
     suspend fun runDiffusion(
         prompt: String,
         outputPath: String,
-        steps: Int = 6,
+        steps: Int = 4,
         seed: Int = -1,
+        samplerId: Int = DiffusionSampler.LCM,
         onProgress: (Int) -> Unit = {}
     ): Boolean = runDiffusion(
         DiffusionRunRequest(
             prompt = prompt,
             outputPath = outputPath,
             steps = steps,
-            seed = seed
+            seed = seed,
+            samplerId = samplerId
         ),
         onProgress = onProgress
     )

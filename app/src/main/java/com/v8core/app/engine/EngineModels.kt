@@ -2,6 +2,12 @@ package com.v8core.app.engine
 
 import java.util.Locale
 
+enum class MmapMode(val label: String) {
+    AUTO("Auto"),
+    OFF("OFF"),
+    ON("ON")
+}
+
 object MemoryMode {
     const val LOW_RAM = 0
     const val BALANCED = 2
@@ -12,6 +18,31 @@ object MemoryMode {
         BALANCED -> "Balanced"
         FAST -> "Fast"
         else -> "Low RAM"
+    }
+}
+
+object DiffusionSampler {
+    const val PNDM = 0
+    const val EULER = 1
+    const val EULER_A = 2
+    const val DPM_PP_2M = 3
+    const val LCM = 4
+
+    val all: List<Pair<Int, String>> = listOf(
+        LCM to "LCM",
+        EULER to "Euler",
+        EULER_A to "Euler a",
+        DPM_PP_2M to "DPM++ 2M",
+        PNDM to "PNDM"
+    )
+
+    fun label(id: Int): String = when (id) {
+        EULER -> "Euler"
+        EULER_A -> "Euler a"
+        DPM_PP_2M -> "DPM++ 2M"
+        LCM -> "LCM"
+        PNDM -> "PNDM"
+        else -> "PNDM"
     }
 }
 
@@ -28,6 +59,22 @@ object DiffusionModelTypes {
     }
 }
 
+enum class StopReason(val label: String) {
+    EOS("EOS"),
+    MAX_TOKENS("MAX"),
+    USER_CANCEL("STOPPED"),
+    ERROR("ERROR");
+
+    companion object {
+        fun fromCode(code: Int): StopReason = when (code) {
+            0 -> EOS
+            1 -> MAX_TOKENS
+            2 -> USER_CANCEL
+            else -> ERROR
+        }
+    }
+}
+
 data class DiffusionRunRequest(
     val prompt: String,
     val mode: String = "text2img",
@@ -35,32 +82,47 @@ data class DiffusionRunRequest(
     val outputPath: String,
     val width: Int = 512,
     val height: Int = 512,
-    val steps: Int = 6,
+    val steps: Int = 4,
     val seed: Int = -1,
     val useCfg: Boolean = false,
     val cfgScale: Float = 4.5f,
     val batchCount: Int = 1,
-    val outputFormat: String = "PNG"
+    val outputFormat: String = "PNG",
+    val samplerId: Int = DiffusionSampler.LCM
 )
 
 data class RuntimeConfig(
     val threads: Int = 4,
     val powerMode: String = "high",
-    val useMmap: Boolean = false,
+    val mmapMode: MmapMode = MmapMode.AUTO,
     val maxNewTokens: Int = 512,
     val temperature: Float = 0.7f,
     val topP: Float = 0.9f,
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val enableThinking: Boolean = false,
+    val verboseTelemetry: Boolean = true,
     val immersiveFullscreen: Boolean = false,
     val diffusionMemoryMode: Int = MemoryMode.LOW_RAM,
-    val diffusionSteps: Int = 6,
+    val diffusionSteps: Int = 4,
+    val diffusionSampler: Int = DiffusionSampler.LCM,
     val diffusionModelType: Int = DiffusionModelTypes.SD_1_5
 ) {
-    fun toMnnOverrideJson(): String {
+    fun resolveUseMmap(modelSizeMb: Float): Boolean = when (mmapMode) {
+        MmapMode.AUTO -> modelSizeMb >= AUTO_MMAP_THRESHOLD_MB
+        MmapMode.OFF -> false
+        MmapMode.ON -> true
+    }
+
+    fun toMnnOverrideJson(
+        modelSizeMb: Float = 0f,
+        tmpPath: String = "",
+        supportsThinking: Boolean = true,
+        allowReuseKv: Boolean = true
+    ): String {
         val tempStr = String.format(Locale.US, "%.4f", temperature)
         val topPStr = String.format(Locale.US, "%.4f", topP)
         val safePower = if (powerMode == "normal" || powerMode == "low") powerMode else "high"
+        val useMmap = resolveUseMmap(modelSizeMb)
         return buildString {
             append('{')
             append("\"backend_type\":\"cpu\",")
@@ -69,11 +131,17 @@ data class RuntimeConfig(
             append("\"precision\":\"low\",")
             append("\"memory\":\"low\",")
             append("\"use_mmap\":").append(useMmap).append(',')
-            append("\"reuse_kv\":true,")
+            if (useMmap && tmpPath.isNotBlank()) {
+                append("\"kvcache_mmap\":true,")
+                append("\"tmp_path\":\"").append(escapeJson(tmpPath)).append("\",")
+            }
+            append("\"reuse_kv\":").append(allowReuseKv).append(',')
             append("\"max_new_tokens\":").append(maxNewTokens).append(',')
             append("\"temperature\":").append(tempStr).append(',')
-            append("\"topP\":").append(topPStr).append(',')
-            append("\"jinja\":{\"context\":{\"enable_thinking\":").append(enableThinking).append("}}")
+            append("\"topP\":").append(topPStr)
+            if (supportsThinking) {
+                append(",\"jinja\":{\"context\":{\"enable_thinking\":").append(enableThinking).append("}}")
+            }
             if (systemPrompt.isNotBlank()) {
                 append(",\"system_prompt\":\"").append(escapeJson(systemPrompt)).append('"')
             }
@@ -99,6 +167,7 @@ data class RuntimeConfig(
 
     companion object {
         const val DEFAULT_SYSTEM_PROMPT = "You are a helpful, concise assistant."
+        const val AUTO_MMAP_THRESHOLD_MB = 1400f
 
         fun helioG36Optimal(
             systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
@@ -107,15 +176,17 @@ data class RuntimeConfig(
             RuntimeConfig(
                 threads = 4,
                 powerMode = "high",
-                useMmap = false,
+                mmapMode = MmapMode.AUTO,
                 maxNewTokens = 512,
                 temperature = 0.7f,
                 topP = 0.9f,
                 systemPrompt = systemPrompt,
                 enableThinking = false,
+                verboseTelemetry = true,
                 immersiveFullscreen = immersiveFullscreen,
                 diffusionMemoryMode = MemoryMode.LOW_RAM,
-                diffusionSteps = 6,
+                diffusionSteps = 4,
+                diffusionSampler = DiffusionSampler.LCM,
                 diffusionModelType = DiffusionModelTypes.SD_1_5
             )
     }
@@ -126,10 +197,25 @@ data class GenerationStats(
     val generatedTokens: Int = 0,
     val prefillUs: Long = 0L,
     val decodeUs: Long = 0L,
-    val cancelled: Boolean = false
+    val sampleUs: Long = 0L,
+    val cancelled: Boolean = false,
+    val stopReason: StopReason = if (cancelled) StopReason.USER_CANCEL else StopReason.EOS,
+    val rssMb: Int = 0
 ) {
     val prefillMs: Long
         get() = prefillUs / 1_000L
+
+    val decodeMs: Long
+        get() = decodeUs / 1_000L
+
+    val ttftMs: Long
+        get() = prefillMs
+
+    val totalMs: Long
+        get() = (prefillUs + decodeUs) / 1_000L
+
+    val prefillTokensPerSecond: Float
+        get() = if (prefillUs > 0L) promptTokens * 1_000_000f / prefillUs else 0f
 
     val decodeTokensPerSecond: Float
         get() = if (decodeUs > 0L) generatedTokens * 1_000_000f / decodeUs else 0f
@@ -144,6 +230,21 @@ enum class EngineMode {
 sealed interface LlmEvent {
     data class ThinkingDelta(val text: String) : LlmEvent
     data class AnswerDelta(val text: String) : LlmEvent
+    data class ContentReplaced(
+        val thinking: String,
+        val answer: String,
+        val isThinkingActive: Boolean
+    ) : LlmEvent
+    data class Progress(
+        val phase: String,
+        val generatedTokens: Int,
+        val promptChars: Int,
+        val ttftMs: Long,
+        val elapsedMs: Long,
+        val decodeTokPerSec: Float,
+        val etaSec: Int,
+        val rssMb: Int
+    ) : LlmEvent
     data class Completed(val stats: GenerationStats) : LlmEvent
     data class Failed(val message: String) : LlmEvent
 }

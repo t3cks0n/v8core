@@ -14,9 +14,11 @@ import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelRepository
 import com.v8core.app.engine.DiffusionModelTypes
 import com.v8core.app.engine.DiffusionRunRequest
+import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.InferenceEngine
 import com.v8core.app.engine.MemoryMode
+import com.v8core.app.engine.ProcessMemory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,11 +32,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.random.Random
 
 data class DiffusionUiState(
     val prompt: String = "",
-    val steps: Int = 6,
+    val steps: Int = 4,
+    val samplerId: Int = DiffusionSampler.LCM,
     val seedText: String = "-1",
     val lockSeed: Boolean = false,
     val batchCount: Int = 1,
@@ -51,6 +55,10 @@ data class DiffusionUiState(
     val isGenerating: Boolean = false,
     val progress: Int = 0,
     val progressLabel: String = "",
+    val currentStep: Int = 0,
+    val secPerStep: Float = 0f,
+    val etaSeconds: Int = 0,
+    val rssMb: Int = 0,
     val elapsedSeconds: Int = 0,
     val latestImagePath: String? = null,
     val previewBitmap: ImageBitmap? = null,
@@ -65,6 +73,8 @@ class DiffusionViewModel(
     private val scope: CoroutineScope,
     private val onBusyChanged: (Boolean) -> Unit = {},
     private val onMemoryModeChanged: (Int) -> Unit = {},
+    private val onSamplerChanged: (Int) -> Unit = {},
+    private val onStepsChanged: (Int) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val _uiState = MutableStateFlow(DiffusionUiState())
@@ -91,7 +101,16 @@ class DiffusionViewModel(
     }
 
     fun updatePrompt(value: String) = _uiState.update { it.copy(prompt = value, statusMessage = null) }
-    fun updateSteps(value: Int) = _uiState.update { it.copy(steps = value.coerceIn(1, 50)) }
+    fun updateSteps(value: Int) {
+        val clamped = value.coerceIn(1, 20)
+        _uiState.update { it.copy(steps = clamped) }
+        onStepsChanged(clamped)
+    }
+    fun updateSampler(samplerId: Int) {
+        val clamped = samplerId.coerceIn(0, 4)
+        _uiState.update { it.copy(samplerId = clamped) }
+        onSamplerChanged(clamped)
+    }
     fun updateSeedText(value: String) = _uiState.update { it.copy(seedText = value) }
     fun toggleLockSeed() = _uiState.update { it.copy(lockSeed = !it.lockSeed) }
     fun randomizeSeed() = _uiState.update {
@@ -191,25 +210,30 @@ class DiffusionViewModel(
             return
         }
         if (engine.mode.value != EngineMode.DIFFUSION) {
-            _uiState.update { it.copy(statusMessage = "Load a Diffusion model in the Models tab first.") }
+            _uiState.update { it.copy(statusMessage = "Load a Diffusion model in Models tab first.") }
             return
         }
         if (snapshot.mode == "img2img" && snapshot.inputImagePath.isBlank()) {
-            _uiState.update { it.copy(statusMessage = "Pick a reference image for img2img mode.") }
+            _uiState.update { it.copy(statusMessage = "Pick a reference image for img2img.") }
             return
         }
 
         val baseSeed = snapshot.seedText.trim().toIntOrNull() ?: -1
         val resolvedBaseSeed = if (baseSeed < 0) Random.nextInt(1, Int.MAX_VALUE) else baseSeed
         val batch = snapshot.batchCount.coerceIn(1, 4)
+        val totalSteps = snapshot.steps.coerceIn(1, 20)
 
         _uiState.update {
             it.copy(
                 isGenerating = true,
                 progress = 0,
-                progressLabel = "Image 1/$batch · 0%",
+                currentStep = 0,
+                secPerStep = 0f,
+                etaSeconds = 0,
+                rssMb = ProcessMemory.readRssMb(),
+                progressLabel = "Step 0/$totalSteps · 0s · RSS ${ProcessMemory.readRssMb()} MB",
                 elapsedSeconds = 0,
-                statusMessage = "Generating $batch image(s)..."
+                statusMessage = null
             )
         }
         onBusyChanged(true)
@@ -219,7 +243,20 @@ class DiffusionViewModel(
             while (true) {
                 delay(1_000L)
                 seconds++
-                _uiState.update { it.copy(elapsedSeconds = seconds) }
+                val rss = ProcessMemory.readRssMb()
+                _uiState.update { state ->
+                    val label = formatLiveStatus(
+                        imageIndex = 1,
+                        batch = batch,
+                        step = state.currentStep,
+                        totalSteps = totalSteps,
+                        secPerStep = state.secPerStep,
+                        elapsedSec = seconds,
+                        etaSec = state.etaSeconds,
+                        rssMb = rss
+                    )
+                    state.copy(elapsedSeconds = seconds, rssMb = rss, progressLabel = label)
+                }
             }
         }
 
@@ -234,13 +271,8 @@ class DiffusionViewModel(
                     }
                     val ts = System.currentTimeMillis()
                     val tempPng = File(modelRepository.outputsDir, "sd_${ts}_$i.png")
-
-                    _uiState.update {
-                        it.copy(
-                            progress = 0,
-                            progressLabel = "Image ${i + 1}/$batch · 0%"
-                        )
-                    }
+                    val denoiseStartNs = System.nanoTime()
+                    var lastStepCount = 0
 
                     val request = DiffusionRunRequest(
                         prompt = prompt,
@@ -249,20 +281,43 @@ class DiffusionViewModel(
                         outputPath = tempPng.absolutePath,
                         width = if (snapshot.modelType == DiffusionModelTypes.SANA) snapshot.width else 512,
                         height = if (snapshot.modelType == DiffusionModelTypes.SANA) snapshot.height else 512,
-                        steps = snapshot.steps,
+                        steps = totalSteps,
                         seed = currentSeed,
                         useCfg = snapshot.modelType == DiffusionModelTypes.SANA && snapshot.useCfg,
                         cfgScale = snapshot.cfgScale,
                         batchCount = batch,
-                        outputFormat = snapshot.outputFormat
+                        outputFormat = snapshot.outputFormat,
+                        samplerId = snapshot.samplerId
                     )
 
                     val ok = engine.runDiffusion(request) { pct ->
                         val clamped = pct.coerceIn(0, 100)
-                        _uiState.update {
-                            it.copy(
+                        val estStep = ((clamped * (totalSteps + 3)) / 100 - 1).coerceIn(0, totalSteps)
+                        val elapsedSec = ((System.nanoTime() - denoiseStartNs) / 1_000_000_000f).coerceAtLeast(0.01f)
+                        val stepForRate = maxOf(estStep, lastStepCount)
+                        lastStepCount = stepForRate
+                        val sPerStep = if (stepForRate > 0) elapsedSec / stepForRate else 0f
+                        val remainingSteps = (totalSteps - stepForRate).coerceAtLeast(0)
+                        val eta = (remainingSteps * sPerStep).toInt()
+                        val rss = ProcessMemory.readRssMb()
+
+                        _uiState.update { state ->
+                            state.copy(
                                 progress = clamped,
-                                progressLabel = "Image ${i + 1}/$batch · $clamped%"
+                                currentStep = stepForRate,
+                                secPerStep = sPerStep,
+                                etaSeconds = eta,
+                                rssMb = rss,
+                                progressLabel = formatLiveStatus(
+                                    imageIndex = i + 1,
+                                    batch = batch,
+                                    step = stepForRate,
+                                    totalSteps = totalSteps,
+                                    secPerStep = sPerStep,
+                                    elapsedSec = state.elapsedSeconds,
+                                    etaSec = eta,
+                                    rssMb = rss
+                                )
                             )
                         }
                     }
@@ -283,6 +338,8 @@ class DiffusionViewModel(
                             decodeSampledBitmap(path, MAX_THUMB_PX)?.also { thumbnailCache.put(path, it) }
                         }
                         succeeded++
+                        val totalSec = _uiState.value.elapsedSeconds
+                        val sps = _uiState.value.secPerStep
                         _uiState.update { state ->
                             state.copy(
                                 latestImagePath = path,
@@ -290,8 +347,17 @@ class DiffusionViewModel(
                                 historyImages = listOf(path) + state.historyImages.filterNot { p -> p == path },
                                 thumbnails = if (thumb != null) state.thumbnails + (path to thumb) else state.thumbnails,
                                 progress = 100,
-                                progressLabel = "Image ${i + 1}/$batch · 100%",
-                                statusMessage = "Saved $succeeded/$batch: ${finalFile.name}"
+                                currentStep = totalSteps,
+                                etaSeconds = 0,
+                                statusMessage = String.format(
+                                    Locale.US,
+                                    "Saved %d/%d · %.1fs/step · %ds · %d MB",
+                                    succeeded,
+                                    batch,
+                                    sps,
+                                    totalSec,
+                                    ProcessMemory.readRssMb()
+                                )
                             )
                         }
                     } else {
@@ -305,6 +371,22 @@ class DiffusionViewModel(
                 onBusyChanged(false)
             }
         }
+    }
+
+    private fun formatLiveStatus(
+        imageIndex: Int,
+        batch: Int,
+        step: Int,
+        totalSteps: Int,
+        secPerStep: Float,
+        elapsedSec: Int,
+        etaSec: Int,
+        rssMb: Int
+    ): String {
+        val batchPrefix = if (batch > 1) "$imageIndex/$batch · " else ""
+        val rate = if (secPerStep > 0f) String.format(Locale.US, "%.1fs/step · ", secPerStep) else ""
+        val eta = if (etaSec > 0) "ETA ${etaSec}s · " else ""
+        return "${batchPrefix}Step $step/$totalSteps · $rate${elapsedSec}s · $eta$rssMb MB"
     }
 
     fun saveLatestToGallery(context: Context) {

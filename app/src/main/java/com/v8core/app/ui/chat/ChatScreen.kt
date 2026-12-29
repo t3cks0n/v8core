@@ -12,9 +12,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
@@ -84,13 +87,18 @@ import com.v8core.app.ui.theme.StatusGreen
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private val PowerBg = Color(0xFF2B1619)
+private val PowerFg = Color(0xFFF87171)
+
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
     activeLlmName: String?,
     isLoadingModel: Boolean,
     thinkingEnabled: Boolean,
+    verboseTelemetry: Boolean,
     onToggleThinking: () -> Unit,
+    onUnload: () -> Unit,
     onOpenModelsTab: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -213,24 +221,47 @@ fun ChatScreen(
                 isLoaded = isLoaded,
                 thinkingEnabled = thinkingEnabled,
                 onToggleThinking = onToggleThinking,
+                onUnload = onUnload,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onPickModel = onOpenModelsTab,
                 onOpenSettings = onOpenSettings
             )
 
-            val statusText = when {
-                isLoadingModel -> "Loading weights..."
-                state.isGenerating && state.liveTokPerSec > 0f ->
-                    String.format(Locale.US, "%.1f tok/s", state.liveTokPerSec)
-                state.isGenerating -> "Prefilling..."
+            // Live monospace telemetry strip
+            val liveLine = when {
+                isLoadingModel -> "LOADING WEIGHTS..."
+                state.isGenerating && state.telemetryPhase == "PREFILL" -> {
+                    val elapsedSec = state.liveElapsedMs / 1000f
+                    String.format(
+                        Locale.US,
+                        "PREFILL · %.1fs · %dch · RSS %d MB",
+                        elapsedSec,
+                        state.livePromptChars,
+                        state.liveRssMb
+                    )
+                }
+                state.isGenerating -> {
+                    val ttftSec = state.liveTtftMs / 1000f
+                    val eta = formatEta(state.liveEtaSec)
+                    String.format(
+                        Locale.US,
+                        "TTFT %.1fs · TG %.1f t/s · %d/%d tok · ETA %s · %d MB",
+                        ttftSec,
+                        state.liveTokPerSec,
+                        state.liveGenTokens,
+                        state.liveMaxTokens,
+                        eta,
+                        state.liveRssMb
+                    )
+                }
                 else -> null
             }
-            if (statusText != null) {
+            if (liveLine != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(ObsidianNav)
-                        .padding(horizontal = 12.dp, vertical = 3.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -241,10 +272,11 @@ fun ChatScreen(
                             .background(AccentBlue)
                     )
                     Text(
-                        text = statusText,
+                        text = liveLine,
                         style = MaterialTheme.typography.labelSmall,
                         color = AccentBlue,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -343,6 +375,7 @@ fun ChatScreen(
                         ChatMessageItem(
                             message = message,
                             isStreamingThinking = isActiveStreamingThinking,
+                            verboseDefault = verboseTelemetry,
                             onCopy = { text -> clipboard.setText(AnnotatedString(text)) }
                         )
                     }
@@ -368,6 +401,7 @@ private fun ChatTopBar(
     isLoaded: Boolean,
     thinkingEnabled: Boolean,
     onToggleThinking: () -> Unit,
+    onUnload: () -> Unit,
     onOpenDrawer: () -> Unit,
     onPickModel: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -381,7 +415,7 @@ private fun ChatTopBar(
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.Menu, contentDescription = "Chats", modifier = Modifier.size(20.dp))
                 }
                 Surface(
@@ -411,6 +445,24 @@ private fun ChatTopBar(
                         )
                     }
                 }
+                if (isLoaded) {
+                    Spacer(Modifier.width(4.dp))
+                    Surface(
+                        onClick = onUnload,
+                        shape = CircleShape,
+                        color = PowerBg,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.PowerSettingsNew,
+                                contentDescription = "Unload model",
+                                tint = PowerFg,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.width(4.dp))
                 Surface(
                     onClick = onToggleThinking,
@@ -430,7 +482,7 @@ private fun ChatTopBar(
                         )
                     }
                 }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.Tune, contentDescription = "Settings", modifier = Modifier.size(19.dp))
                 }
             }
@@ -539,10 +591,12 @@ private fun CompactChatComposer(
 private fun ChatMessageItem(
     message: ChatMessage,
     isStreamingThinking: Boolean,
+    verboseDefault: Boolean,
     onCopy: (String) -> Unit
 ) {
     val isUser = message.role == "user"
     var thinkingExpanded by remember(message.id) { mutableStateOf(false) }
+    var telemetryExpanded by remember(message.id, verboseDefault) { mutableStateOf(verboseDefault) }
 
     LaunchedEffect(isStreamingThinking) {
         if (isStreamingThinking) thinkingExpanded = true
@@ -577,8 +631,8 @@ private fun ChatMessageItem(
                 modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (message.thinking.isNotEmpty()) {
-                    ThinkingBlock(
+                if (message.thinking.isNotBlank() || isStreamingThinking) {
+                    ChainOfThoughtCard(
                         text = message.thinking,
                         expanded = thinkingExpanded,
                         isStreaming = isStreamingThinking,
@@ -592,7 +646,7 @@ private fun ChatMessageItem(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                } else if (message.thinking.isEmpty()) {
+                } else if (message.thinking.isBlank() && !isStreamingThinking) {
                     Text(
                         text = "...",
                         style = MaterialTheme.typography.bodyMedium,
@@ -601,41 +655,88 @@ private fun ChatMessageItem(
                 }
 
                 if (message.stats != null || message.content.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val footer = message.stats?.let { st ->
-                            val cancelTag = if (st.cancelled) " · stopped" else ""
-                            String.format(
-                                Locale.US,
-                                "%d ms · %.1f tok/s · %d tok%s",
-                                st.prefillMs,
-                                st.decodeTokPerSec,
-                                st.genTokens,
-                                cancelTag
-                            )
-                        } ?: ""
-                        Text(
-                            text = footer,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (message.content.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onCopy(message.content) },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy",
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = message.stats != null) {
+                                    telemetryExpanded = !telemetryExpanded
+                                },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val compactFooter = message.stats?.let { st ->
+                                String.format(
+                                    Locale.US,
+                                    "PP %.1f t/s · TG %.1f t/s · %d tok",
+                                    st.prefillTokPerSec,
+                                    st.decodeTokPerSec,
+                                    st.genTokens
                                 )
+                            } ?: ""
+                            Text(
+                                text = compactFooter,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (message.content.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onCopy(message.content) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = telemetryExpanded && message.stats != null) {
+                            message.stats?.let { st ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ObsidianBg,
+                                    border = BorderStroke(0.5.dp, ObsidianBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "PP: %.1f t/s (%d tok / %.2fs) | TG: %.1f t/s (%d tok / %.1fs)",
+                                                st.prefillTokPerSec,
+                                                st.promptTokens,
+                                                st.prefillMs / 1000f,
+                                                st.decodeTokPerSec,
+                                                st.genTokens,
+                                                st.decodeMs / 1000f
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "TTFT: %.2fs | Total: %.1fs | RSS: %d MB | Stop: %s",
+                                                st.ttftMs / 1000f,
+                                                st.totalMs / 1000f,
+                                                st.rssMb,
+                                                st.stopReason
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -646,7 +747,7 @@ private fun ChatMessageItem(
 }
 
 @Composable
-private fun ThinkingBlock(
+private fun ChainOfThoughtCard(
     text: String,
     expanded: Boolean,
     isStreaming: Boolean,
@@ -655,59 +756,93 @@ private fun ThinkingBlock(
     val pulseAlpha = if (isStreaming) {
         val transition = rememberInfiniteTransition(label = "think_pulse")
         transition.animateFloat(
-            initialValue = 0.55f,
+            initialValue = 0.4f,
             targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
             label = "think_alpha"
         ).value
     } else {
         1f
     }
+    val approxTokens = remember(text) {
+        if (text.isBlank()) 0 else (text.length / 4).coerceAtLeast(1)
+    }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = ObsidianCardHigh,
+        color = ObsidianBg,
+        border = BorderStroke(0.5.dp, ObsidianBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggle)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .padding(horizontal = 8.dp)
-                    .alpha(pulseAlpha)
-            ) {
-                Icon(
-                    Icons.Rounded.Psychology,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = AccentBlue
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = if (isStreaming) "Reasoning..." else "Reasoning",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            AnimatedVisibility(visible = expanded) {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-                )
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(AccentBlue.copy(alpha = if (isStreaming) pulseAlpha else 0.7f))
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .padding(horizontal = 8.dp)
+                ) {
+                    if (isStreaming) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .alpha(pulseAlpha)
+                                .clip(CircleShape)
+                                .background(AccentBlue)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = AccentBlue
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isStreaming) {
+                            "Thinking · $approxTokens tok"
+                        } else {
+                            "Chain of Thought · $approxTokens tok"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                AnimatedVisibility(visible = expanded && text.isNotBlank()) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                    )
+                }
             }
         }
     }
+}
+
+private fun formatEta(seconds: Int): String {
+    if (seconds <= 0) return "--"
+    val m = seconds / 60
+    val s = seconds % 60
+    return if (m > 0) String.format(Locale.US, "%dm%02ds", m, s) else "${s}s"
 }

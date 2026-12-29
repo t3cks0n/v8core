@@ -38,17 +38,16 @@ import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -71,8 +70,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.engine.DiffusionModelTypes
+import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MemoryMode
+import com.v8core.app.ui.components.PrecisionSlider
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
 import com.v8core.app.ui.theme.ObsidianBg
@@ -86,7 +87,7 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val STEP_PRESETS = listOf(4, 6, 10, 20)
+private val STEP_PRESETS = listOf(1, 2, 4, 6, 8)
 private val BATCH_OPTIONS = listOf(1, 2, 3, 4)
 private val MEMORY_MODES = listOf(
     MemoryMode.LOW_RAM to "Low RAM",
@@ -100,12 +101,15 @@ private val SANA_RESOLUTIONS = listOf(
     Triple(512, 768, "512×768"),
     Triple(768, 512, "768×512")
 )
+private val PowerBg = Color(0xFF2B1619)
+private val PowerFg = Color(0xFFF87171)
 
 @Composable
 fun DiffusionScreen(
     viewModel: DiffusionViewModel,
     engineMode: EngineMode,
     activeDiffusionModel: InstalledModel?,
+    onUnload: () -> Unit,
     onOpenModelsTab: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -127,6 +131,8 @@ fun DiffusionScreen(
     val isSana = state.modelType == DiffusionModelTypes.SANA
     val previewBitmap = state.previewBitmap
     val isLoaded = activeDiffusionModel != null
+    val resLabel = if (isSana) "${state.width}×${state.height}" else "512×512"
+    val samplerLabel = DiffusionSampler.label(state.samplerId)
 
     Column(
         modifier = Modifier
@@ -154,7 +160,7 @@ fun DiffusionScreen(
                         shape = RoundedCornerShape(15.dp),
                         color = ObsidianCard,
                         border = BorderStroke(0.5.dp, ObsidianBorder),
-                        modifier = Modifier.height(30.dp).widthIn(max = 180.dp)
+                        modifier = Modifier.height(30.dp).widthIn(max = 170.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp),
@@ -173,6 +179,24 @@ fun DiffusionScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                    if (isLoaded) {
+                        Spacer(Modifier.width(5.dp))
+                        Surface(
+                            onClick = onUnload,
+                            shape = CircleShape,
+                            color = PowerBg,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = "Unload SD model",
+                                    tint = PowerFg,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -206,104 +230,101 @@ fun DiffusionScreen(
                 }
             }
 
-            // Compact Preview Canvas
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ObsidianCard,
-                border = BorderStroke(0.5.dp, ObsidianBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+            // Studio Viewfinder / Generated Preview
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (previewBitmap == null || (state.isGenerating && state.progress < 100)) {
+                    DiffusionCanvasPlaceholder(
+                        resolutionLabel = resLabel,
+                        samplerLabel = samplerLabel,
+                        steps = state.steps,
+                        hasModel = isLoaded,
+                        isGenerating = state.isGenerating,
+                        progressPercent = state.progress,
+                        statusLine = state.progressLabel.ifBlank { "Step ${state.currentStep}/${state.steps}" }
+                    )
+                } else {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(200.dp)
+                            .height(206.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(ObsidianCardHigh),
+                            .background(ObsidianCard)
+                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (previewBitmap != null) {
-                            Image(
-                                bitmap = previewBitmap,
-                                contentDescription = "Generated preview",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Surface(
-                                onClick = { viewModel.saveLatestToGallery(context) },
-                                shape = CircleShape,
-                                color = ObsidianBg.copy(alpha = 0.78f),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .size(32.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Download,
-                                        contentDescription = "Save to gallery",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "Generated preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            onClick = { viewModel.saveLatestToGallery(context) },
+                            shape = CircleShape,
+                            color = ObsidianBg.copy(alpha = 0.8f),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = "Save to gallery",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
-                        } else {
-                            Icon(
-                                Icons.Rounded.Image,
-                                contentDescription = null,
-                                modifier = Modifier.size(36.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                         if (state.isGenerating) {
                             LinearProgressIndicator(
-                                progress = { state.progress / 100f },
+                                progress = { (state.progress / 100f).coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
                             )
                         }
                     }
+                }
 
-                    if (state.historyImages.isNotEmpty()) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(8.dp)
-                        ) {
-                            items(
-                                items = state.historyImages,
-                                key = { it },
-                                contentType = { "render_thumb" }
-                            ) { imgPath ->
-                                val thumb = state.thumbnails[imgPath]
-                                val selected = imgPath == state.latestImagePath
-                                LaunchedEffect(imgPath) {
-                                    if (thumb == null) viewModel.ensureThumbnail(imgPath)
-                                }
-                                if (thumb != null) {
-                                    Image(
-                                        bitmap = thumb,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(
-                                                width = if (selected) 1.5.dp else 0.dp,
-                                                color = if (selected) AccentBlue else Color.Transparent,
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { viewModel.selectHistoryImage(imgPath) }
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(ObsidianCardHigh)
-                                            .clickable { viewModel.selectHistoryImage(imgPath) }
-                                    )
-                                }
+                if (state.historyImages.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp)
+                    ) {
+                        items(
+                            items = state.historyImages,
+                            key = { it },
+                            contentType = { "render_thumb" }
+                        ) { imgPath ->
+                            val thumb = state.thumbnails[imgPath]
+                            val selected = imgPath == state.latestImagePath
+                            LaunchedEffect(imgPath) {
+                                if (thumb == null) viewModel.ensureThumbnail(imgPath)
+                            }
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(
+                                            width = if (selected) 1.5.dp else 0.dp,
+                                            color = if (selected) AccentBlue else Color.Transparent,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { viewModel.selectHistoryImage(imgPath) }
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ObsidianCardHigh)
+                                        .clickable { viewModel.selectHistoryImage(imgPath) }
+                                )
                             }
                         }
                     }
@@ -340,7 +361,7 @@ fun DiffusionScreen(
                 )
             }
 
-            // Steps, Seed, Batch & Format Card
+            // Sampler + Steps + Seed + Batch Card
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = ObsidianCard,
@@ -351,10 +372,48 @@ fun DiffusionScreen(
                     modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Sampler row
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Sampler",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            DiffusionSampler.all.forEach { (id, label) ->
+                                val selected = state.samplerId == id
+                                Surface(
+                                    onClick = { viewModel.updateSampler(id) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) AccentBlueDim else ObsidianCardHigh,
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Steps row (1 / 2 / 4 / 6 / 8, slider 1..20)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text("Steps", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
@@ -375,7 +434,7 @@ fun DiffusionScreen(
                                 modifier = Modifier.height(26.dp)
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -387,15 +446,13 @@ fun DiffusionScreen(
                             }
                         }
                     }
-                    Slider(
+                    PrecisionSlider(
                         value = state.steps.toFloat(),
-                        onValueChange = { viewModel.updateSteps(it.roundToInt().coerceIn(1, 50)) },
-                        valueRange = 1f..50f,
-                        steps = 0,
-                        modifier = Modifier.height(32.dp)
+                        onValueChange = { viewModel.updateSteps(it.roundToInt().coerceIn(1, 20)) },
+                        valueRange = 1f..20f
                     )
 
-                    // Seed & Batch row
+                    // Seed row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -448,10 +505,11 @@ fun DiffusionScreen(
                         }
                     }
 
+                    // Batch & format row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text("Batch", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         BATCH_OPTIONS.forEach { count ->
@@ -648,7 +706,7 @@ fun DiffusionScreen(
                             Switch(checked = state.useCfg, onCheckedChange = viewModel::updateUseCfg)
                         }
                         if (state.useCfg) {
-                            Column {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -660,12 +718,10 @@ fun DiffusionScreen(
                                         color = AccentBlue
                                     )
                                 }
-                                Slider(
+                                PrecisionSlider(
                                     value = state.cfgScale,
                                     onValueChange = viewModel::updateCfgScale,
-                                    valueRange = 1.0f..12.0f,
-                                    steps = 0,
-                                    modifier = Modifier.height(32.dp)
+                                    valueRange = 1.0f..12.0f
                                 )
                             }
                         }
@@ -677,7 +733,7 @@ fun DiffusionScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "512×512 · Native $label",
+                                text = "512×512 · Native $label · $samplerLabel",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -763,21 +819,13 @@ fun DiffusionScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (state.isGenerating) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                state.progressLabel.ifBlank { "${state.progress}%" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AccentBlue
-                            )
-                            Text(
-                                String.format(Locale.US, "%02d:%02d", state.elapsedSeconds / 60, state.elapsedSeconds % 60),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = state.progressLabel.ifBlank { "${state.progress}%" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Button(
                         onClick = viewModel::generate,

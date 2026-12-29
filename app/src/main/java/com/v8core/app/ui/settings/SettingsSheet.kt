@@ -1,7 +1,6 @@
 package com.v8core.app.ui.settings
 
 import android.os.Build
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -23,10 +21,10 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -49,7 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.v8core.app.engine.MmapMode
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.ui.components.PrecisionSlider
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
 import com.v8core.app.ui.theme.ObsidianBorder
@@ -58,6 +58,9 @@ import com.v8core.app.ui.theme.ObsidianCardHigh
 import com.v8core.app.ui.theme.ObsidianNav
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private val THREAD_OPTIONS = listOf(2, 4, 6, 8)
+private val POWER_OPTIONS = listOf("high" to "High", "normal" to "Normal")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,28 +74,24 @@ fun SettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var threads by remember(currentConfig) { mutableIntStateOf(currentConfig.threads) }
     var powerMode by remember(currentConfig) { mutableStateOf(currentConfig.powerMode) }
-    var useMmap by remember(currentConfig) { mutableStateOf(currentConfig.useMmap) }
+    var mmapMode by remember(currentConfig) { mutableStateOf(currentConfig.mmapMode) }
     var maxNewTokens by remember(currentConfig) { mutableIntStateOf(currentConfig.maxNewTokens) }
     var temperature by remember(currentConfig) { mutableFloatStateOf(currentConfig.temperature) }
     var topP by remember(currentConfig) { mutableFloatStateOf(currentConfig.topP) }
     var systemPrompt by remember(currentConfig) { mutableStateOf(currentConfig.systemPrompt) }
-    var enableThinking by remember(currentConfig) { mutableStateOf(currentConfig.enableThinking) }
+    var verboseTelemetry by remember(currentConfig) { mutableStateOf(currentConfig.verboseTelemetry) }
     var immersiveFullscreen by remember(currentConfig) { mutableStateOf(currentConfig.immersiveFullscreen) }
-    var diffMemoryMode by remember(currentConfig) { mutableIntStateOf(currentConfig.diffusionMemoryMode) }
-    var diffSteps by remember(currentConfig) { mutableIntStateOf(currentConfig.diffusionSteps) }
 
     fun buildConfig(): RuntimeConfig = currentConfig.copy(
         threads = threads,
         powerMode = powerMode,
-        useMmap = useMmap,
+        mmapMode = mmapMode,
         maxNewTokens = maxNewTokens,
         temperature = temperature,
         topP = topP,
         systemPrompt = systemPrompt.trim(),
-        enableThinking = enableThinking,
-        immersiveFullscreen = immersiveFullscreen,
-        diffusionMemoryMode = diffMemoryMode,
-        diffusionSteps = diffSteps
+        verboseTelemetry = verboseTelemetry,
+        immersiveFullscreen = immersiveFullscreen
     )
 
     ModalBottomSheet(
@@ -122,11 +121,11 @@ fun SettingsSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
         ) {
-            // Compact 1-line header
+            // Flat 1-line header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -138,82 +137,49 @@ fun SettingsSheet(
                 )
                 Surface(
                     onClick = {
-                        val opt = RuntimeConfig.helioG36Optimal(
-                            systemPrompt = systemPrompt.trim().ifBlank { RuntimeConfig.DEFAULT_SYSTEM_PROMPT },
-                            immersiveFullscreen = immersiveFullscreen
-                        )
-                        threads = opt.threads
-                        powerMode = opt.powerMode
-                        useMmap = opt.useMmap
-                        maxNewTokens = opt.maxNewTokens
-                        temperature = opt.temperature
-                        topP = opt.topP
-                        enableThinking = opt.enableThinking
-                        diffMemoryMode = opt.diffusionMemoryMode
-                        diffSteps = opt.diffusionSteps
+                        threads = 4
+                        powerMode = "high"
+                        mmapMode = MmapMode.AUTO
+                        verboseTelemetry = true
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = AccentBlueDim,
-                    modifier = Modifier.height(30.dp)
+                    modifier = Modifier.height(28.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(14.dp))
-                        Text("G36 Fast", style = MaterialTheme.typography.labelMedium, color = AccentBlue, maxLines = 1)
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(13.dp))
+                        Text("G36 Auto", style = MaterialTheme.typography.labelMedium, color = AccentBlue, maxLines = 1)
                     }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Card 1: Performance
-                SettingsCard(title = "Performance") {
-                    CompactSliderRow(
-                        label = "CPU Threads",
-                        valueText = "$threads",
-                        value = threads.toFloat(),
-                        range = 1f..8f,
-                        steps = 6,
-                        onValueChange = { threads = it.roundToInt().coerceIn(1, 8) }
-                    )
+                // SECTION 1: ENGINE
+                SectionBlock(title = "ENGINE") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Power Mode", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("high" to "High", "normal" to "Normal").forEach { (code, label) ->
-                                val selected = powerMode == code
-                                Surface(
-                                    onClick = { powerMode = code },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
+                        Text("CPU Threads", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            THREAD_OPTIONS.forEach { count ->
+                                SegmentedPill(
+                                    label = "$count",
+                                    selected = threads == count,
+                                    onClick = { threads = count }
+                                )
                             }
                         }
                     }
@@ -222,50 +188,79 @@ fun SettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Memory-map weights (use_mmap)", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "OFF = faster on 8 GB RAM; ON = low-RAM devices",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Text("Power Mode", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            POWER_OPTIONS.forEach { (code, label) ->
+                                SegmentedPill(
+                                    label = label,
+                                    selected = powerMode == code,
+                                    onClick = { powerMode = code }
+                                )
+                            }
                         }
-                        Switch(checked = useMmap, onCheckedChange = { useMmap = it })
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Weight mmap", style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                MmapMode.entries.forEach { mode ->
+                                    SegmentedPill(
+                                        label = mode.label,
+                                        selected = mmapMode == mode,
+                                        onClick = { mmapMode = mode }
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Auto: RAM < 1.4 GB, mmap >= 1.4 GB (prevents 4B crashes)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
-                // Card 2: Sampling
-                SettingsCard(title = "Sampling") {
-                    CompactSliderRow(
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+                // SECTION 2: SAMPLING
+                SectionBlock(title = "SAMPLING") {
+                    PrecisionSliderRow(
                         label = "Max Tokens",
                         valueText = "$maxNewTokens",
                         value = maxNewTokens.toFloat(),
                         range = 64f..2048f,
-                        steps = 0,
                         onValueChange = { maxNewTokens = ((it / 64f).roundToInt() * 64).coerceIn(64, 2048) }
                     )
-                    CompactSliderRow(
+                    PrecisionSliderRow(
                         label = "Temperature",
                         valueText = String.format(Locale.US, "%.2f", temperature),
                         value = temperature,
                         range = 0f..1.5f,
-                        steps = 0,
                         onValueChange = { temperature = ((it * 20f).roundToInt() / 20f).coerceIn(0f, 1.5f) }
                     )
-                    CompactSliderRow(
+                    PrecisionSliderRow(
                         label = "Top-P",
                         valueText = String.format(Locale.US, "%.2f", topP),
                         value = topP,
                         range = 0.1f..1.0f,
-                        steps = 0,
                         onValueChange = { topP = ((it * 20f).roundToInt() / 20f).coerceIn(0.1f, 1.0f) }
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("System Prompt", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "System Prompt",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(ObsidianCardHigh, RoundedCornerShape(10.dp))
+                                .background(ObsidianCard, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             BasicTextField(
@@ -283,33 +278,32 @@ fun SettingsSheet(
                     }
                 }
 
-                // Card 3: Display
-                SettingsCard(title = "Display") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Immersive Fullscreen", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "Hide status & nav bars (swipe edge to reveal)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = immersiveFullscreen, onCheckedChange = { immersiveFullscreen = it })
-                    }
-                }
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
-                Spacer(Modifier.height(4.dp))
+                // SECTION 3: INTERFACE
+                SectionBlock(title = "INTERFACE") {
+                    ToggleRow(
+                        title = "Verbose Telemetry",
+                        caption = "Show PP/TG tok/s, TTFT, ETA & RSS",
+                        checked = verboseTelemetry,
+                        onCheckedChange = { verboseTelemetry = it }
+                    )
+                    ToggleRow(
+                        title = "Immersive Fullscreen",
+                        caption = "Hide status & nav bars",
+                        checked = immersiveFullscreen,
+                        onCheckedChange = { immersiveFullscreen = it }
+                    )
+                }
             }
 
-            // Sticky compact bottom action row
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+            // Sticky compact action bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
@@ -350,51 +344,67 @@ fun SettingsSheet(
 }
 
 @Composable
-private fun SettingsCard(
+private fun SectionBlock(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = ObsidianCard,
-        border = BorderStroke(0.5.dp, ObsidianBorder),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = AccentBlue
+        )
+        content()
+    }
+}
+
+@Composable
+private fun SegmentedPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) AccentBlueDim else ObsidianCard,
+        modifier = Modifier.height(30.dp)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 11.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
-                text = title,
+                text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = AccentBlue,
+                color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
-            content()
         }
     }
 }
 
 @Composable
-private fun CompactSliderRow(
+private fun PrecisionSliderRow(
     label: String,
     valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
-    steps: Int,
     onValueChange: (Float) -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall)
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = ObsidianCardHigh
-            ) {
+            Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCard) {
                 Text(
                     text = valueText,
                     style = MaterialTheme.typography.labelSmall,
@@ -403,12 +413,36 @@ private fun CompactSliderRow(
                 )
             }
         }
-        Slider(
+        PrecisionSlider(
             value = value,
             onValueChange = onValueChange,
-            valueRange = range,
-            steps = steps,
-            modifier = Modifier.height(32.dp)
+            valueRange = range
         )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    caption: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

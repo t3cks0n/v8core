@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 
 class V8CoreApplication : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -85,7 +86,17 @@ class V8CoreApplication : Application() {
             val cfg = overrideConfig ?: settingsRepository.configFlow.first()
             latestConfig = cfg
             val ok = when (model.kind) {
-                ModelKind.LLM -> engine.loadLlm(model.configPath, cfg)
+                ModelKind.LLM -> {
+                    val useMmap = cfg.resolveUseMmap(model.validation.sizeMb)
+                    val tmpPath = if (useMmap) prepareMmapTmpDir(model.path) else ""
+                    Log.i(TAG, "loadLlm ${model.name} (${String.format("%.1f", model.validation.sizeMb)} MB) mmap=$useMmap tmp=$tmpPath")
+                    engine.loadLlm(
+                        configPath = model.configPath,
+                        config = cfg,
+                        modelSizeMb = model.validation.sizeMb,
+                        tmpPath = tmpPath
+                    )
+                }
                 ModelKind.DIFFUSION -> engine.loadDiffusion(
                     modelDir = model.path,
                     modelType = diffusionModelType ?: model.autoDiffusionType ?: cfg.diffusionModelType,
@@ -124,6 +135,18 @@ class V8CoreApplication : Application() {
                 unloadActiveModel()
             }
         }
+    }
+
+    private fun prepareMmapTmpDir(modelPath: String): String {
+        val hash = modelPath.hashCode().toUInt().toString(16)
+        val dir = File(cacheDir, "mnn_mmap/$hash")
+        if (dir.exists()) {
+            dir.listFiles()?.forEach { f ->
+                if (f.isDirectory) f.deleteRecursively() else f.delete()
+            }
+        }
+        dir.mkdirs()
+        return dir.absolutePath
     }
 
     private companion object {

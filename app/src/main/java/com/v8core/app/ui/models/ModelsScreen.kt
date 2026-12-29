@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -531,6 +532,7 @@ fun ModelsScreen(
                         isActive = activeModel?.id == model.id,
                         isBusy = isBusy,
                         onLoad = { viewModel.loadModel(model, onModelLoaded) },
+                        onUnload = viewModel::unload,
                         onDelete = { viewModel.deleteModel(model) }
                     )
                 }
@@ -545,6 +547,7 @@ private fun CompactModelCard(
     isActive: Boolean,
     isBusy: Boolean,
     onLoad: () -> Unit,
+    onUnload: () -> Unit,
     onDelete: () -> Unit
 ) {
     val typeBadge = if (model.kind == ModelKind.DIFFUSION) {
@@ -629,6 +632,23 @@ private fun CompactModelCard(
                             },
                             maxLines = 1
                         )
+                    }
+                }
+                if (isActive) {
+                    Surface(
+                        onClick = { if (!isBusy) onUnload() },
+                        shape = CircleShape,
+                        color = Color(0xFF2B1619),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.PowerSettingsNew,
+                                contentDescription = "Unload",
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
                 IconButton(

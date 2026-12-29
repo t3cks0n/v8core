@@ -10,7 +10,13 @@ data class MessageStats(
     val promptTokens: Int = 0,
     val genTokens: Int = 0,
     val prefillMs: Long = 0L,
+    val decodeMs: Long = 0L,
+    val ttftMs: Long = prefillMs,
+    val prefillTokPerSec: Float = 0f,
     val decodeTokPerSec: Float = 0f,
+    val totalMs: Long = prefillMs + decodeMs,
+    val rssMb: Int = 0,
+    val stopReason: String = "EOS",
     val cancelled: Boolean = false
 )
 
@@ -64,7 +70,13 @@ class ChatRepository(context: Context) : ChatStore {
                                 put("promptTokens", st.promptTokens)
                                 put("genTokens", st.genTokens)
                                 put("prefillMs", st.prefillMs)
+                                put("decodeMs", st.decodeMs)
+                                put("ttftMs", st.ttftMs)
+                                put("prefillTokPerSec", st.prefillTokPerSec.toDouble())
                                 put("decodeTokPerSec", st.decodeTokPerSec.toDouble())
+                                put("totalMs", st.totalMs)
+                                put("rssMb", st.rssMb)
+                                put("stopReason", st.stopReason)
                                 put("cancelled", st.cancelled)
                             })
                         }
@@ -101,12 +113,21 @@ class ChatRepository(context: Context) : ChatStore {
                     val m = msgArray.getJSONObject(i)
                     val s = m.optJSONObject("stats")
                     val stats = s?.let {
+                        val prefill = it.optLong("prefillMs", 0L)
+                        val decode = it.optLong("decodeMs", 0L)
+                        val cancelled = it.optBoolean("cancelled", false)
                         MessageStats(
                             promptTokens = it.optInt("promptTokens", 0),
                             genTokens = it.optInt("genTokens", 0),
-                            prefillMs = it.optLong("prefillMs", 0L),
+                            prefillMs = prefill,
+                            decodeMs = decode,
+                            ttftMs = it.optLong("ttftMs", prefill),
+                            prefillTokPerSec = it.optDouble("prefillTokPerSec", 0.0).toFloat(),
                             decodeTokPerSec = it.optDouble("decodeTokPerSec", 0.0).toFloat(),
-                            cancelled = it.optBoolean("cancelled", false)
+                            totalMs = it.optLong("totalMs", prefill + decode),
+                            rssMb = it.optInt("rssMb", 0),
+                            stopReason = it.optString("stopReason", if (cancelled) "STOPPED" else "EOS"),
+                            cancelled = cancelled
                         )
                     }
                     add(

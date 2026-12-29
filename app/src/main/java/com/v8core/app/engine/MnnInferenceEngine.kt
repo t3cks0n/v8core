@@ -1,21 +1,17 @@
 package com.v8core.app.engine
 
+import android.content.Context
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 data class ModelProbe(
     val supportsThinking: Boolean,
@@ -23,7 +19,18 @@ data class ModelProbe(
     val allowKvCacheMmap: Boolean
 )
 
-class MnnInferenceEngine : InferenceEngine {
+/**
+ * Dual-engine controller:
+ * - LLM runs strictly out-of-process in `libmnn_server.so` (Cortex-A53 tuned, 100% RAM reclaim on kill).
+ * - Diffusion runs in-process via `NativeBridge` (`libdiffusion.so`).
+ * Strict mutual exclusion is enforced on every load.
+ */
+class MnnInferenceEngine(
+    context: Context,
+    private val configProvider: () -> RuntimeConfig = { RuntimeConfig() }
+) : InferenceEngine {
+    private val serverClient = MnnServerProcessClient(context.applicationContext)
+
     private val nativeExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "v8core-mnn").apply { isDaemon = true }
     }
@@ -32,8 +39,7 @@ class MnnInferenceEngine : InferenceEngine {
     private val _mode = MutableStateFlow(EngineMode.IDLE)
     override val mode: StateFlow<EngineMode> = _mode.asStateFlow()
 
-    @Volatile
-    private var activeModelSupportsThinking: Boolean = true
+    fun lastError(): String? = serverClient.lastServerError()
 
     override suspend fun loadLlm(
         configPath: String,
@@ -41,34 +47,19 @@ class MnnInferenceEngine : InferenceEngine {
         modelSizeMb: Float,
         tmpPath: String
     ): Boolean = withContext(nativeDispatcher) {
-        if (!NativeBridge.isLoaded) {
-            _mode.value = EngineMode.IDLE
-            return@withContext false
+        // Always unload in-process Diffusion before spawning the LLM worker.
+        if (NativeBridge.isLoaded) {
+            NativeBridge.nativeUnloadAll()
         }
-        val probe = probeModelConfig(configPath)
-        activeModelSupportsThinking = probe.supportsThinking
-        val overrideJson = config.toMnnOverrideJson(
-            modelSizeMb = modelSizeMb,
-            tmpPath = tmpPath,
-            supportsThinking = probe.supportsThinking,
-            allowReuseKv = probe.allowReuseKv,
-            allowKvCacheMmap = probe.allowKvCacheMmap,
-            useCachedMmap = false
-        )
-        val ok = NativeBridge.nativeLoadLlm(configPath, overrideJson)
+        val ok = serverClient.load(configPath = configPath, config = config)
         _mode.value = if (ok) EngineMode.LLM else EngineMode.IDLE
         ok
     }
 
     override suspend fun updateLlmConfig(overrideJson: String): Boolean =
         withContext(nativeDispatcher) {
-            if (!NativeBridge.isLoaded || _mode.value != EngineMode.LLM) {
-                return@withContext false
-            }
-            if (overrideJson.contains("enable_thinking") && !activeModelSupportsThinking) {
-                return@withContext true
-            }
-            NativeBridge.nativeLlmSetConfig(overrideJson)
+            // Runtime config changes (threads, dyo, pin, no-think) are applied on mnn-server restart.
+            _mode.value == EngineMode.LLM
         }
 
     override suspend fun loadDiffusion(
@@ -76,6 +67,8 @@ class MnnInferenceEngine : InferenceEngine {
         modelType: Int,
         memoryMode: Int
     ): Boolean = withContext(nativeDispatcher) {
+        // Always kill out-of-process LLM worker before loading in-process Diffusion.
+        serverClient.unload()
         if (!NativeBridge.isLoaded) {
             _mode.value = EngineMode.IDLE
             return@withContext false
@@ -85,147 +78,46 @@ class MnnInferenceEngine : InferenceEngine {
         ok
     }
 
-    override fun generateLlm(prompt: String, maxNewTokens: Int): Flow<LlmEvent> = callbackFlow {
-        if (!NativeBridge.isLoaded) {
-            trySend(LlmEvent.Failed(NativeBridge.loadError ?: "Native bridge not loaded"))
+    override fun generateLlm(prompt: String, maxNewTokens: Int): Flow<LlmEvent> =
+        generateLlm(prompt = prompt, maxNewTokens = maxNewTokens, history = emptyList())
+
+    override fun generateLlm(
+        prompt: String,
+        maxNewTokens: Int,
+        history: List<Pair<String, String>>
+    ): Flow<LlmEvent> = callbackFlow {
+        if (_mode.value != EngineMode.LLM || !serverClient.isRunning) {
+            trySend(LlmEvent.Failed(serverClient.lastServerError() ?: "LLM engine is not loaded"))
             close()
             return@callbackFlow
-        }
-        if (_mode.value != EngineMode.LLM) {
-            trySend(LlmEvent.Failed("LLM engine is not loaded"))
-            close()
-            return@callbackFlow
-        }
-
-        val startNs = System.nanoTime()
-        val firstTokenNs = AtomicLong(0L)
-        val genChunks = AtomicInteger(0)
-        val inThinking = AtomicBoolean(false)
-        val promptChars = prompt.length
-
-        val telemetryJob = launch {
-            while (isActive) {
-                delay(250L)
-                val nowNs = System.nanoTime()
-                val elapsedMs = (nowNs - startNs) / 1_000_000L
-                val ftNs = firstTokenNs.get()
-                val ttftMs = if (ftNs > 0L) (ftNs - startNs) / 1_000_000L else 0L
-                val chunks = genChunks.get()
-                val decodeSec = if (ftNs > 0L) ((nowNs - ftNs) / 1_000_000_000f).coerceAtLeast(0.05f) else 0f
-                val tokPerSec = if (chunks > 0 && decodeSec > 0f) chunks / decodeSec else 0f
-                val etaSec = if (tokPerSec > 0.1f && maxNewTokens > chunks) {
-                    ((maxNewTokens - chunks) / tokPerSec).toInt()
-                } else {
-                    0
-                }
-                val phase = when {
-                    ftNs == 0L -> "PREFILL"
-                    inThinking.get() -> "THINKING"
-                    else -> "DECODING"
-                }
-                trySend(
-                    LlmEvent.Progress(
-                        phase = phase,
-                        generatedTokens = chunks,
-                        promptChars = promptChars,
-                        ttftMs = ttftMs,
-                        elapsedMs = elapsedMs,
-                        decodeTokPerSec = tokPerSec,
-                        etaSec = etaSec,
-                        rssMb = ProcessMemory.readRssMb()
-                    )
-                )
-            }
         }
 
         val job = launch(nativeDispatcher) {
-            val decoder = Utf8StreamDecoder()
-            val parser = ThinkBlockParser()
-            var emittedThinking = ""
-            var emittedAnswer = ""
-
-            fun emitSnapshot(snap: ThinkBlockParser.Snapshot) {
-                inThinking.set(snap.isThinkingActive)
-                if (snap.answer.length < emittedAnswer.length ||
-                    !snap.answer.startsWith(emittedAnswer) ||
-                    snap.thinking.length < emittedThinking.length ||
-                    !snap.thinking.startsWith(emittedThinking)
-                ) {
-                    trySend(LlmEvent.ContentReplaced(snap.thinking, snap.answer, snap.isThinkingActive))
-                } else {
-                    val thinkDelta = snap.thinking.substring(emittedThinking.length)
-                    val ansDelta = snap.answer.substring(emittedAnswer.length)
-                    if (thinkDelta.isNotEmpty()) {
-                        trySend(LlmEvent.ThinkingDelta(thinkDelta))
-                    }
-                    if (ansDelta.isNotEmpty()) {
-                        trySend(LlmEvent.AnswerDelta(ansDelta))
-                    }
-                }
-                emittedThinking = snap.thinking
-                emittedAnswer = snap.answer
-            }
-
-            val rawStats = NativeBridge.nativeLlmGenerate(
+            val stats = serverClient.generateStream(
                 prompt = prompt,
+                history = history,
                 maxNewTokens = maxNewTokens,
-                callback = TokenBytesCallback { bytes ->
-                    firstTokenNs.compareAndSet(0L, System.nanoTime())
-                    genChunks.incrementAndGet()
-                    val text = decoder.feed(bytes)
-                    if (text.isNotEmpty()) {
-                        emitSnapshot(parser.append(text))
-                    }
-                }
+                config = configProvider(),
+                onEvent = { ev -> trySend(ev) }
             )
-
-            telemetryJob.cancel()
-
-            val tailText = decoder.flush()
-            if (tailText.isNotEmpty()) {
-                emitSnapshot(parser.append(tailText))
-            }
-            emitSnapshot(parser.finish())
-
-            val rssMb = ProcessMemory.readRssMb()
-            val tokSummary = runCatching { NativeBridge.nativeLlmLastTokenSummary() }.getOrDefault("")
-            val stats = if (rawStats.size >= 7) {
-                val cancelled = rawStats[5] != 0L
-                GenerationStats(
-                    promptTokens = rawStats[0].toInt(),
-                    generatedTokens = rawStats[1].toInt(),
-                    prefillUs = rawStats[2],
-                    decodeUs = rawStats[3],
-                    sampleUs = rawStats[4],
-                    cancelled = cancelled,
-                    stopReason = StopReason.fromCode(rawStats[6].toInt()),
-                    rssMb = rssMb,
-                    firstTokenSummary = tokSummary
-                )
-            } else {
-                GenerationStats(rssMb = rssMb, firstTokenSummary = tokSummary)
-            }
             trySend(LlmEvent.Completed(stats))
             close()
         }
 
         awaitClose {
-            telemetryJob.cancel()
             if (job.isActive) {
-                NativeBridge.nativeLlmStop()
+                serverClient.stop()
             }
         }
     }
 
     override fun stopLlm() {
-        if (NativeBridge.isLoaded) {
-            NativeBridge.nativeLlmStop()
-        }
+        serverClient.stop()
     }
 
     override suspend fun resetLlm() = withContext(nativeDispatcher) {
-        if (NativeBridge.isLoaded && _mode.value == EngineMode.LLM) {
-            NativeBridge.nativeLlmReset()
+        if (_mode.value == EngineMode.LLM) {
+            serverClient.reset()
         }
     }
 
@@ -262,6 +154,7 @@ class MnnInferenceEngine : InferenceEngine {
     }
 
     override suspend fun unloadAll() = withContext(nativeDispatcher) {
+        serverClient.unload()
         if (NativeBridge.isLoaded) {
             NativeBridge.nativeUnloadAll()
         }
@@ -278,7 +171,6 @@ class MnnInferenceEngine : InferenceEngine {
             val supportsThinking = combined.contains("enable_thinking")
             val isMixAttention = combined.contains("\"attention_type\"") && combined.contains("\"mix\"")
             val isGemma4 = combined.contains("\"gemma4\"")
-            // Disable kvcache_mmap on gemma4/mix and keep use_cached_mmap=false because tmp_path is fresh per load.
             return ModelProbe(
                 supportsThinking = supportsThinking,
                 allowReuseKv = !(isMixAttention || isGemma4),

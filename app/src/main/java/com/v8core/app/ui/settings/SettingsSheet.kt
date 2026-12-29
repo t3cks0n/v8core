@@ -62,7 +62,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private val THREAD_OPTIONS = listOf(2, 4, 6, 8)
-private val POWER_OPTIONS = listOf("high" to "High", "normal" to "Normal")
+private val DYO_OPTIONS = listOf(0, 8)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,8 +129,8 @@ fun SettingsSheet(
                     onClick = {
                         draft = draft.copy(
                             threads = 4,
-                            powerMode = "high",
-                            mmapMode = MmapMode.AUTO,
+                            dynamicOption = 8,
+                            pinBigCores = true,
                             verboseTelemetry = true
                         )
                     },
@@ -179,41 +179,31 @@ fun SettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Power Mode", style = MaterialTheme.typography.bodySmall)
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Dynamic Quant (dyo)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = "8 = faster ARM int8 dequant · 0 = off",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            POWER_OPTIONS.forEach { (code, label) ->
+                            DYO_OPTIONS.forEach { dyo ->
                                 SegmentedPill(
-                                    label = label,
-                                    selected = draft.powerMode == code,
-                                    onClick = { draft = draft.copy(powerMode = code) }
+                                    label = "$dyo",
+                                    selected = draft.dynamicOption == dyo,
+                                    onClick = { draft = draft.copy(dynamicOption = dyo) }
                                 )
                             }
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Weight mmap", style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                MmapMode.entries.forEach { mode ->
-                                    SegmentedPill(
-                                        label = mode.label,
-                                        selected = draft.mmapMode == mode,
-                                        onClick = { draft = draft.copy(mmapMode = mode) }
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            text = "RAM < 1.4 GB · mmap >= 1.4 GB",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
+                    ToggleRow(
+                        title = "Pin Big Cores (A53 2.2GHz)",
+                        caption = "Lock mnn-server threads to fast cluster",
+                        checked = draft.pinBigCores,
+                        onCheckedChange = { draft = draft.copy(pinBigCores = it) }
+                    )
                 }
 
                 HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)

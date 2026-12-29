@@ -152,13 +152,15 @@ fun V8CoreApp(app: V8CoreApplication) {
         }
     }
 
-    val toggleThinking: () -> Unit = remember(app) {
+    val toggleThinking: () -> Unit = remember(app, modelsViewModel) {
         {
             val updated = app.latestConfig.copy(enableThinking = !app.latestConfig.enableThinking)
             app.appScope.launch {
                 app.settingsRepository.save(updated)
-                if (app.engine.mode.value == EngineMode.LLM) {
-                    app.engine.updateLlmConfig(updated.toThinkingOverrideJson())
+                app.latestConfig = updated
+                val active = app.activeModel.value
+                if (app.engine.mode.value == EngineMode.LLM && active != null && active.kind == ModelKind.LLM) {
+                    modelsViewModel.reloadActiveLlm(updated)
                 }
             }
         }
@@ -320,7 +322,7 @@ private fun SettingsSheetHost(
             app.appScope.launch {
                 Log.i(
                     "v8core_ui",
-                    "saveAndApply threads=${newConfig.threads} power=${newConfig.powerMode} mmap=${newConfig.mmapMode} reload=$shouldReload"
+                    "saveAndApply threads=${newConfig.threads} dyo=${newConfig.dynamicOption} pin=${newConfig.pinBigCores} think=${newConfig.enableThinking} reload=$shouldReload"
                 )
                 app.settingsRepository.save(newConfig)
                 app.latestConfig = newConfig

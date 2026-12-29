@@ -28,6 +28,8 @@ class SettingsRepository(private val context: Context) {
             threads = (prefs[KEY_THREADS] ?: 4).coerceIn(1, 8),
             powerMode = prefs[KEY_POWER_MODE] ?: "high",
             mmapMode = mmapMode,
+            dynamicOption = if ((prefs[KEY_DYNAMIC_OPTION] ?: 8) == 0) 0 else 8,
+            pinBigCores = prefs[KEY_PIN_BIG_CORES] ?: true,
             maxNewTokens = (prefs[KEY_MAX_NEW_TOKENS] ?: 512).coerceIn(64, 2048),
             temperature = (prefs[KEY_TEMPERATURE] ?: 0.7f).coerceIn(0.0f, 1.5f),
             topP = (prefs[KEY_TOP_P] ?: 0.9f).coerceIn(0.1f, 1.0f),
@@ -66,6 +68,8 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_THREADS] = config.threads.coerceIn(1, 8)
             prefs[KEY_POWER_MODE] = if (config.powerMode == "normal" || config.powerMode == "low") config.powerMode else "high"
             prefs[KEY_MMAP_MODE] = config.mmapMode.name
+            prefs[KEY_DYNAMIC_OPTION] = if (config.dynamicOption == 0) 0 else 8
+            prefs[KEY_PIN_BIG_CORES] = config.pinBigCores
             prefs[KEY_MAX_NEW_TOKENS] = config.maxNewTokens.coerceIn(64, 2048)
             prefs[KEY_TEMPERATURE] = config.temperature.coerceIn(0.0f, 1.5f)
             prefs[KEY_TOP_P] = config.topP.coerceIn(0.1f, 1.0f)
@@ -100,6 +104,8 @@ class SettingsRepository(private val context: Context) {
         val KEY_THREADS = intPreferencesKey("threads")
         val KEY_POWER_MODE = stringPreferencesKey("power_mode")
         val KEY_MMAP_MODE = stringPreferencesKey("mmap_mode")
+        val KEY_DYNAMIC_OPTION = intPreferencesKey("dynamic_option")
+        val KEY_PIN_BIG_CORES = booleanPreferencesKey("pin_big_cores")
         val KEY_MAX_NEW_TOKENS = intPreferencesKey("max_new_tokens")
         val KEY_TEMPERATURE = floatPreferencesKey("temperature")
         val KEY_TOP_P = floatPreferencesKey("top_p")

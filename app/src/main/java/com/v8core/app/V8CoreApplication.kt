@@ -68,7 +68,7 @@ class V8CoreApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        engine = MnnInferenceEngine()
+        engine = MnnInferenceEngine(context = this, configProvider = { latestConfig })
         settingsRepository = SettingsRepository(this)
         modelRepository = ModelRepository(this)
         chatRepository = ChatRepository(this)
@@ -124,14 +124,15 @@ class V8CoreApplication : Application() {
             latestConfig = cfg
             val ok = when (model.kind) {
                 ModelKind.LLM -> {
-                    val useMmap = cfg.resolveUseMmap(model.validation.sizeMb)
-                    val tmpPath = if (useMmap) prepareMmapTmpDir(model.path) else ""
-                    Log.i(TAG, "loadLlm ${model.name} (${String.format("%.1f", model.validation.sizeMb)} MB) mmap=$useMmap tmp=$tmpPath")
+                    Log.i(
+                        TAG,
+                        "loadLlm(mnn-server) ${model.name} (${String.format("%.1f", model.validation.sizeMb)} MB) t=${cfg.threads} dyo=${cfg.dynamicOption} pin=${cfg.pinBigCores} think=${cfg.enableThinking}"
+                    )
                     engine.loadLlm(
                         configPath = model.configPath,
                         config = cfg,
                         modelSizeMb = model.validation.sizeMb,
-                        tmpPath = tmpPath
+                        tmpPath = ""
                     )
                 }
                 ModelKind.DIFFUSION -> engine.loadDiffusion(

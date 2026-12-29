@@ -146,6 +146,9 @@ class ChatViewModel(
         }
 
         val maxTokens = configProvider().maxNewTokens
+        val priorHistory = _uiState.value.activeSession.messages
+            .filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
+            .map { it.role to it.content }
         val userMsg = ChatMessage(role = "user", content = prompt)
         val assistantMsg = ChatMessage(role = "assistant")
         val now = System.currentTimeMillis()
@@ -186,7 +189,11 @@ class ChatViewModel(
 
         generationJob = scope.launch {
             try {
-                engine.generateLlm(prompt, maxNewTokens = maxTokens).collect { event ->
+                engine.generateLlm(
+                    prompt = prompt,
+                    maxNewTokens = maxTokens,
+                    history = priorHistory
+                ).collect { event ->
                     when (event) {
                         is LlmEvent.ThinkingDelta -> {
                             thinkingBuf.append(event.text)

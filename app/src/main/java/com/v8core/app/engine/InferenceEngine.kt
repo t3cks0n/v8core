@@ -23,6 +23,12 @@ interface InferenceEngine {
 
     fun generateLlm(prompt: String, maxNewTokens: Int = 512): Flow<LlmEvent>
 
+    fun generateLlm(
+        prompt: String,
+        maxNewTokens: Int = 512,
+        history: List<Pair<String, String>> = emptyList()
+    ): Flow<LlmEvent> = generateLlm(prompt, maxNewTokens)
+
     fun stopLlm()
 
     suspend fun resetLlm()

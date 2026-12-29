@@ -1,7 +1,11 @@
 third_party/
+app/src/main/jniLibs/
+*.so
 .gradle/
 build/
 app/build/
+app/.cxx/
+.cxx/
 local.properties
 .idea/
 *.iml

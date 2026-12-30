@@ -19,12 +19,73 @@ data class EncodedChatImage(
 )
 
 /**
+ * Ephemeral in-memory vision attachment (never writes a file to disk).
+ */
+data class InMemoryImageAttachment(
+    val bitmap: Bitmap,
+    val base64Jpeg: String,
+    val width: Int,
+    val height: Int,
+    val byteCount: Int
+)
+
+/**
  * Downscales images to <= 512px longest edge, compresses to JPEG q85 base64,
  * and saves a compact persistent thumbnail under filesDir/chat_images/.
  */
 object ChatImageEncoder {
     const val MAX_EDGE_PX = 512
     private const val JPEG_QUALITY = 85
+
+    fun encodeUriInMemory(context: Context, uri: Uri, maxEdgePx: Int = MAX_EDGE_PX): InMemoryImageAttachment? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                BitmapFactory.decodeStream(inp, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+            }
+            val raw = context.contentResolver.openInputStream(uri)?.use { inp ->
+                BitmapFactory.decodeStream(inp, null, opts)
+            } ?: return@runCatching null
+            encodeInMemory(raw, maxEdgePx)
+        }.getOrNull()
+    }
+
+    fun encodeFileInMemory(sourceFile: File, maxEdgePx: Int = MAX_EDGE_PX): InMemoryImageAttachment? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+            }
+            val raw = BitmapFactory.decodeFile(sourceFile.absolutePath, opts) ?: return@runCatching null
+            encodeInMemory(raw, maxEdgePx)
+        }.getOrNull()
+    }
+
+    private fun encodeInMemory(decoded: Bitmap, maxEdgePx: Int): InMemoryImageAttachment {
+        val scaled = scaleDownIfNeeded(decoded, maxEdgePx)
+        if (scaled !== decoded) decoded.recycle()
+
+        val jpegBytes = ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            out.toByteArray()
+        }
+        return InMemoryImageAttachment(
+            bitmap = scaled,
+            base64Jpeg = Base64.encodeToString(jpegBytes, Base64.NO_WRAP),
+            width = scaled.width,
+            height = scaled.height,
+            byteCount = jpegBytes.size
+        )
+    }
 
     fun encodeFromFile(context: Context, sourceFile: File, maxEdgePx: Int = MAX_EDGE_PX): EncodedChatImage? {
         if (!sourceFile.exists() || sourceFile.length() <= 0L) return null

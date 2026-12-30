@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.v8core.app.service.InferenceForegroundService
 import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
@@ -46,6 +47,9 @@ class SdCliProcessClient(
     @Volatile private var lastVaeDecodeSec: Float = 0f
     private val lastPreviewCount = AtomicInteger(0)
     private val lastPreviewBytes = AtomicLong(0L)
+    @Volatile private var lastEphemeralBitmap: Bitmap? = null
+    @Volatile private var lastEphemeralBytes: Long = 0L
+    @Volatile private var lastTempCleaned: Boolean = false
     private val previewLock = Any()
     private val cancelRequested = AtomicBoolean(false)
 
@@ -53,6 +57,13 @@ class SdCliProcessClient(
     fun lastVaeDecodeSeconds(): Float = lastVaeDecodeSec
     fun lastPreviewCount(): Int = lastPreviewCount.get()
     fun lastPreviewBytes(): Long = lastPreviewBytes.get()
+    fun lastEphemeralBitmap(): Bitmap? = lastEphemeralBitmap
+    fun lastEphemeralBytes(): Long = lastEphemeralBytes
+    fun lastTempCleaned(): Boolean = lastTempCleaned
+    fun clearEphemeralBitmap() {
+        lastEphemeralBitmap = null
+        lastEphemeralBytes = 0L
+    }
 
     val isRunning: Boolean
         get() = activeProcess?.isAlive == true
@@ -77,6 +88,9 @@ class SdCliProcessClient(
         lastVaeDecodeSec = 0f
         lastPreviewCount.set(0)
         lastPreviewBytes.set(0L)
+        lastEphemeralBitmap = null
+        lastEphemeralBytes = 0L
+        lastTempCleaned = false
 
         val bin = File(context.applicationInfo.nativeLibraryDir, SD_LIB_NAME)
         if (!bin.exists()) {
@@ -114,11 +128,19 @@ class SdCliProcessClient(
         val usedTaskset = wrappedArgv !== rawArgv && wrappedArgv.size > rawArgv.size
         Log.i(TAG, "Starting sd-cli: ${wrappedArgv.joinToString(" ")}")
 
+        InferenceForegroundService.start(
+            context = context,
+            title = "v8core Diffusion",
+            detail = "Starting ${request.steps}-step render...",
+            incognito = request.incognito
+        )
+
         val proc = try {
             ProcessBuilder(wrappedArgv)
                 .redirectErrorStream(true)
                 .start()
         } catch (t: Throwable) {
+            InferenceForegroundService.stop(context)
             lastError = "Failed to start $SD_LIB_NAME: ${t.message}"
             Log.e(TAG, lastError!!, t)
             return false
@@ -219,6 +241,12 @@ class SdCliProcessClient(
                                         lastPct = p.percent
                                         if (p.secPerStep > 0f) lastSps = p.secPerStep
                                         lastEta = p.etaSeconds
+                                        InferenceForegroundService.update(
+                                            context = context,
+                                            title = "v8core Diffusion",
+                                            detail = "Step $lastStep/${request.steps} (${p.percent}%)",
+                                            incognito = request.incognito
+                                        )
                                         maybeReadPreview()
                                     }
                                     onUpdate(
@@ -268,7 +296,18 @@ class SdCliProcessClient(
                 lastError = "sd-cli exit=$exitCode${if (tail.isNotBlank()) ": $tail" else ""}"
                 Log.e(TAG, lastError!!)
             } else if (ok) {
-                Log.i(TAG, "sd-cli done: ${outFile.absolutePath} (${outFile.length()} B) sampling=${lastSamplingSec}s vae=${lastVaeDecodeSec}s")
+                if (request.incognito) {
+                    val rawBytes = runCatching { outFile.readBytes() }.getOrNull()
+                    if (rawBytes != null && rawBytes.isNotEmpty()) {
+                        lastEphemeralBytes = rawBytes.size.toLong()
+                        lastEphemeralBitmap = runCatching {
+                            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        }.getOrNull()
+                    }
+                    Log.i(TAG, "sd-cli incognito done: ${lastEphemeralBytes} B (RAM only) sampling=${lastSamplingSec}s vae=${lastVaeDecodeSec}s")
+                } else {
+                    Log.i(TAG, "sd-cli done: ${outFile.absolutePath} (${outFile.length()} B) sampling=${lastSamplingSec}s vae=${lastVaeDecodeSec}s")
+                }
             }
             return ok
         } catch (t: Throwable) {
@@ -281,6 +320,18 @@ class SdCliProcessClient(
             memPoller.interrupt()
             maybeReadPreview()
             previewFile?.let { pf -> runCatching { if (pf.exists()) pf.delete() } }
+            if (request.incognito) {
+                // Wipe ephemeral PNG and directory contents immediately after RAM decode.
+                runCatching { if (outFile.exists()) outFile.delete() }
+                val ephDir = outFile.parentFile
+                if (ephDir != null && ephDir.exists()) {
+                    ephDir.listFiles()?.forEach { f ->
+                        runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+                    }
+                }
+                lastTempCleaned = !outFile.exists() && (ephDir?.listFiles().isNullOrEmpty())
+            }
+            InferenceForegroundService.stop(context)
             activeProcess = null
             activePid = -1
         }

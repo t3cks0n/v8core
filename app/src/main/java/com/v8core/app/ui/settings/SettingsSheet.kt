@@ -284,6 +284,12 @@ fun SettingsSheet(
                         checked = draft.debugServerEnabled,
                         onCheckedChange = { draft = draft.copy(debugServerEnabled = it) }
                     )
+                    ToggleRow(
+                        title = "Block Screenshots in Incognito",
+                        caption = "Applies FLAG_SECURE (hides recents & blanks scrcpy)",
+                        checked = draft.incognitoBlockScreenshots,
+                        onCheckedChange = { draft = draft.copy(incognitoBlockScreenshots = it) }
+                    )
                 }
             }
 

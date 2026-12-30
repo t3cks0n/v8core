@@ -129,7 +129,8 @@ data class DiffusionRunRequest(
     val samplerId: Int = DiffusionSampler.LCM,
     val taesdPath: String? = null,
     val previewMode: SdPreviewMode = SdPreviewMode.PROJ,
-    val previewPath: String? = null
+    val previewPath: String? = null,
+    val incognito: Boolean = false
 )
 
 data class RuntimeConfig(
@@ -151,7 +152,8 @@ data class RuntimeConfig(
     val diffusionSampler: Int = DiffusionSampler.LCM,
     val diffusionModelType: Int = DiffusionModelTypes.SD_1_5,
     val sdUseTaesd: Boolean = true,
-    val sdPreviewMode: SdPreviewMode = SdPreviewMode.PROJ
+    val sdPreviewMode: SdPreviewMode = SdPreviewMode.PROJ,
+    val incognitoBlockScreenshots: Boolean = false
 ) {
     fun resolveUseMmap(modelSizeMb: Float): Boolean = when (mmapMode) {
         MmapMode.AUTO -> modelSizeMb >= AUTO_MMAP_THRESHOLD_MB

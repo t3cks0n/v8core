@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="outputs" path="outputs/" />
+    <files-path name="sd_gallery" path="sd_gallery/" />
+    <external-path name="pictures_v8core" path="Pictures/v8core/" />
+</paths>

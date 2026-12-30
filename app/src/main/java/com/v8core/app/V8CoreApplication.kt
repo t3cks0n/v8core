@@ -9,6 +9,7 @@ import com.v8core.app.bench.BenchmarkRepository
 import com.v8core.app.bench.BenchmarkRunner
 import com.v8core.app.debug.DebugControlServer
 import com.v8core.app.data.ChatRepository
+import com.v8core.app.data.DiffusionGalleryRepository
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
 import com.v8core.app.data.ModelRepository
@@ -42,6 +43,8 @@ class V8CoreApplication : Application() {
     lateinit var modelRepository: ModelRepository
         private set
     lateinit var chatRepository: ChatRepository
+        private set
+    lateinit var galleryRepository: DiffusionGalleryRepository
         private set
     lateinit var hfHubClient: HfHubClient
         private set
@@ -86,12 +89,18 @@ class V8CoreApplication : Application() {
     private val _isLoadingModel = MutableStateFlow(false)
     val isLoadingModel: StateFlow<Boolean> = _isLoadingModel.asStateFlow()
 
+    val chatIncognito = MutableStateFlow(false)
+    val diffusionIncognito = MutableStateFlow(false)
+    val burnChatSignal = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val burnDiffusionSignal = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+
     override fun onCreate() {
         super.onCreate()
         engine = MnnInferenceEngine(context = this, configProvider = { latestConfig })
         settingsRepository = SettingsRepository(this)
         modelRepository = ModelRepository(this)
         chatRepository = ChatRepository(this)
+        galleryRepository = DiffusionGalleryRepository(this)
         hfHubClient = HfHubClient(
             endpointProvider = { latestHfEndpoint },
             tokenProvider = { latestHfToken }
@@ -146,6 +155,18 @@ class V8CoreApplication : Application() {
 
     fun liveSdPreviewFile(): File =
         File(cacheDir, "sd_out/live_preview.png").also { it.parentFile?.mkdirs() }
+
+    fun ephemeralSdDir(): File =
+        File(cacheDir, "sd_ephemeral").also { it.mkdirs() }
+
+    fun wipeEphemeralSdDir() {
+        val dir = File(cacheDir, "sd_ephemeral")
+        if (dir.exists()) {
+            dir.listFiles()?.forEach { f ->
+                runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+            }
+        }
+    }
 
     fun requestNavigateTab(tabIndex: Int) {
         _navRequests.tryEmit(tabIndex)

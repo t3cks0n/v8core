@@ -44,7 +44,8 @@ class SettingsRepository(private val context: Context) {
             diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 5),
             diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2),
             sdUseTaesd = prefs[KEY_SD_USE_TAESD] ?: true,
-            sdPreviewMode = SdPreviewMode.entries.firstOrNull { it.name == (prefs[KEY_SD_PREVIEW_MODE] ?: SdPreviewMode.PROJ.name) } ?: SdPreviewMode.PROJ
+            sdPreviewMode = SdPreviewMode.entries.firstOrNull { it.name == (prefs[KEY_SD_PREVIEW_MODE] ?: SdPreviewMode.PROJ.name) } ?: SdPreviewMode.PROJ,
+            incognitoBlockScreenshots = prefs[KEY_INCOGNITO_BLOCK_SCREENSHOTS] ?: false
         )
     }
 
@@ -88,6 +89,7 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
             prefs[KEY_SD_USE_TAESD] = config.sdUseTaesd
             prefs[KEY_SD_PREVIEW_MODE] = config.sdPreviewMode.name
+            prefs[KEY_INCOGNITO_BLOCK_SCREENSHOTS] = config.incognitoBlockScreenshots
         }
     }
 
@@ -127,6 +129,7 @@ class SettingsRepository(private val context: Context) {
         val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
         val KEY_SD_USE_TAESD = booleanPreferencesKey("sd_use_taesd")
         val KEY_SD_PREVIEW_MODE = stringPreferencesKey("sd_preview_mode")
+        val KEY_INCOGNITO_BLOCK_SCREENSHOTS = booleanPreferencesKey("incognito_block_screenshots")
         val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
         val KEY_HF_TOKEN = stringPreferencesKey("hf_token")
         val KEY_HF_ENDPOINT = stringPreferencesKey("hf_endpoint")

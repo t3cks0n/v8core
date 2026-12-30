@@ -10,8 +10,11 @@ import android.provider.MediaStore
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.v8core.app.data.DiffusionGalleryRepository
+import com.v8core.app.data.GalleryImageItem
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelRepository
+import java.util.UUID
 import com.v8core.app.engine.DiffusionModelTypes
 import com.v8core.app.engine.DiffusionRunRequest
 import com.v8core.app.engine.DiffusionSampler
@@ -66,6 +69,10 @@ data class DiffusionUiState(
     val rssMb: Int = 0,
     val elapsedSeconds: Int = 0,
     val useTaesd: Boolean = true,
+    val isIncognito: Boolean = false,
+    val incognitoResultReady: Boolean = false,
+    val galleryItems: List<GalleryImageItem> = emptyList(),
+    val selectedGalleryItem: GalleryImageItem? = null,
     val previewMode: SdPreviewMode = SdPreviewMode.PROJ,
     val isShowingPreview: Boolean = false,
     val previewCount: Int = 0,
@@ -87,11 +94,16 @@ class DiffusionViewModel(
     private val sdUpdateFlow: StateFlow<SdCliRunUpdate?>? = null,
     private val sdPreviewFlow: StateFlow<SdPreviewUpdate?>? = null,
     private val previewCacheDir: File? = null,
+    private val ephemeralCacheDir: File? = null,
+    private val galleryRepository: DiffusionGalleryRepository? = null,
+    private val lastEphemeralBitmapProvider: () -> Bitmap? = { null },
+    private val clearEphemeralBitmap: () -> Unit = {},
     private val initialPreviewMode: SdPreviewMode = SdPreviewMode.PROJ,
     private val taesdManager: com.v8core.app.engine.TaesdManager? = null,
     private val taesdPathProvider: () -> String? = { null },
     private val onUseTaesdChanged: (Boolean) -> Unit = {},
     private val onPreviewModeChanged: (SdPreviewMode) -> Unit = {},
+    private val onIncognitoChanged: (Boolean) -> Unit = {},
     private val onBusyChanged: (Boolean) -> Unit = {},
     private val onMemoryModeChanged: (Int) -> Unit = {},
     private val onSamplerChanged: (Int) -> Unit = {},
@@ -104,9 +116,11 @@ class DiffusionViewModel(
     private val previewCache = LruCache<String, ImageBitmap>(2)
     private val thumbnailCache = LruCache<String, ImageBitmap>(24)
     private var timerJob: Job? = null
+    @Volatile private var incognitoRawBitmap: Bitmap? = null
 
     init {
         refreshHistory()
+        refreshGallery()
         refreshTaesdStatus()
         if (sdPreviewFlow != null) {
             scope.launch {
@@ -163,6 +177,133 @@ class DiffusionViewModel(
     fun toggleUseTaesd(enabled: Boolean) {
         _uiState.update { it.copy(useTaesd = enabled) }
         onUseTaesdChanged(enabled)
+    }
+
+    fun toggleIncognito() {
+        setIncognito(!_uiState.value.isIncognito)
+    }
+
+    fun setIncognito(enabled: Boolean) {
+        val current = _uiState.value
+        if (current.isIncognito == enabled) return
+        if (enabled) {
+            _uiState.update {
+                it.copy(
+                    isIncognito = true,
+                    incognitoResultReady = false,
+                    selectedGalleryItem = null,
+                    previewBitmap = null,
+                    latestImagePath = null,
+                    prompt = "",
+                    negativePrompt = "",
+                    statusMessage = null
+                )
+            }
+            onIncognitoChanged(true)
+        } else {
+            burnIncognitoImage(exitIncognito = true)
+        }
+    }
+
+    fun burnIncognitoImage(exitIncognito: Boolean = false) {
+        if (_uiState.value.isGenerating) {
+            cancelGeneration()
+        }
+        incognitoRawBitmap = null
+        clearEphemeralBitmap()
+        ephemeralCacheDir?.let { dir ->
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { f ->
+                    runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+                }
+            }
+        }
+        _uiState.update { st ->
+            st.copy(
+                isIncognito = if (exitIncognito) false else st.isIncognito,
+                incognitoResultReady = false,
+                previewBitmap = null,
+                latestImagePath = null,
+                prompt = "",
+                negativePrompt = "",
+                statusMessage = if (exitIncognito) null else "Wiped incognito image & prompts"
+            )
+        }
+        if (exitIncognito) {
+            onIncognitoChanged(false)
+            refreshHistory()
+            refreshGallery()
+        }
+    }
+
+    fun refreshGallery() {
+        val repo = galleryRepository ?: return
+        scope.launch(ioDispatcher) {
+            val items = repo.listGalleryImages()
+            _uiState.update { st -> st.copy(galleryItems = items) }
+            for (item in items.take(12)) {
+                val key = item.filePath.ifBlank { item.uriString }
+                if (key.isNotBlank() && thumbnailCache.get(key) == null) {
+                    val bmp = decodeGalleryBitmap(item, MAX_THUMB_PX)
+                    if (bmp != null) {
+                        thumbnailCache.put(key, bmp)
+                        _uiState.update { st -> st.copy(thumbnails = st.thumbnails + (key to bmp)) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectGalleryItem(item: GalleryImageItem) {
+        val key = item.filePath.ifBlank { item.uriString }
+        val cached = previewCache.get(key)
+        _uiState.update {
+            it.copy(
+                selectedGalleryItem = item,
+                latestImagePath = item.filePath.ifBlank { null },
+                previewBitmap = cached ?: it.previewBitmap,
+                incognitoResultReady = false
+            )
+        }
+        if (cached == null) {
+            scope.launch(ioDispatcher) {
+                val bmp = decodeGalleryBitmap(item, MAX_PREVIEW_PX)
+                if (bmp != null) {
+                    previewCache.put(key, bmp)
+                    _uiState.update { st ->
+                        if (st.selectedGalleryItem?.id == item.id) st.copy(previewBitmap = bmp) else st
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteGalleryItem(item: GalleryImageItem) {
+        val repo = galleryRepository ?: return
+        scope.launch(ioDispatcher) {
+            val ok = repo.delete(item)
+            val remaining = repo.listGalleryImages()
+            _uiState.update { st ->
+                val wasSelected = st.selectedGalleryItem?.id == item.id
+                st.copy(
+                    galleryItems = remaining,
+                    selectedGalleryItem = if (wasSelected) null else st.selectedGalleryItem,
+                    latestImagePath = if (wasSelected) null else st.latestImagePath,
+                    previewBitmap = if (wasSelected) null else st.previewBitmap,
+                    statusMessage = if (ok) "Deleted ${item.displayName}" else "Delete failed"
+                )
+            }
+        }
+    }
+
+    fun ensureGalleryThumbnail(context: Context, item: GalleryImageItem) {
+        val key = item.filePath.ifBlank { item.uriString }
+        if (key.isBlank() || thumbnailCache.get(key) != null || _uiState.value.thumbnails.containsKey(key)) return
+        scope.launch(ioDispatcher) {
+            val bmp = decodeGalleryBitmap(item, MAX_THUMB_PX, context) ?: return@launch
+            thumbnailCache.put(key, bmp)
+            _uiState.update { st -> st.copy(thumbnails = st.thumbnails + (key to bmp)) }
+        }
     }
 
     fun updatePreviewMode(mode: SdPreviewMode) {
@@ -351,13 +492,16 @@ class DiffusionViewModel(
 
         val baseSeed = snapshot.seedText.trim().toIntOrNull() ?: -1
         val resolvedBaseSeed = if (baseSeed < 0) Random.nextInt(1, Int.MAX_VALUE) else baseSeed
-        val batch = snapshot.batchCount.coerceIn(1, 4)
+        val isIncognitoRun = snapshot.isIncognito
+        val batch = if (isIncognitoRun) 1 else snapshot.batchCount.coerceIn(1, 4)
         val totalSteps = snapshot.steps.coerceIn(1, 20)
 
         _uiState.update {
             it.copy(
                 isGenerating = true,
                 isShowingPreview = false,
+                incognitoResultReady = false,
+                selectedGalleryItem = if (isIncognitoRun) null else it.selectedGalleryItem,
                 previewCount = 0,
                 progress = 0,
                 currentStep = 0,
@@ -403,7 +547,12 @@ class DiffusionViewModel(
                         ((resolvedBaseSeed.toLong() + i) % Int.MAX_VALUE).toInt()
                     }
                     val ts = System.currentTimeMillis()
-                    val tempPng = File(modelRepository.outputsDir, "sd_${ts}_$i.png")
+                    val tempPng = if (isIncognitoRun) {
+                        val ephDir = (ephemeralCacheDir ?: File(modelRepository.outputsDir.parentFile, "cache/sd_ephemeral")).apply { mkdirs() }
+                        File(ephDir, "tmp_${UUID.randomUUID()}.png")
+                    } else {
+                        File(modelRepository.outputsDir, "sd_${ts}_$i.png")
+                    }
                     val denoiseStartNs = System.nanoTime()
                     var lastStepCount = 0
 
@@ -437,7 +586,8 @@ class DiffusionViewModel(
                         samplerId = snapshot.samplerId,
                         taesdPath = resolvedTaesd,
                         previewMode = effectivePreview,
-                        previewPath = previewPath
+                        previewPath = previewPath,
+                        incognito = isIncognitoRun
                     )
 
                     val ok = engine.runDiffusion(request) { pct ->
@@ -472,7 +622,31 @@ class DiffusionViewModel(
                         }
                     }
 
-                    if (ok && tempPng.exists()) {
+                    if (ok && isIncognitoRun) {
+                        val ramBmp = lastEphemeralBitmapProvider()
+                        incognitoRawBitmap = ramBmp
+                        succeeded++
+                        val totalSec = _uiState.value.elapsedSeconds
+                        val sps = _uiState.value.secPerStep
+                        _uiState.update { state ->
+                            state.copy(
+                                latestImagePath = null,
+                                selectedGalleryItem = null,
+                                previewBitmap = ramBmp?.asImageBitmap() ?: state.previewBitmap,
+                                isShowingPreview = false,
+                                incognitoResultReady = ramBmp != null,
+                                progress = 100,
+                                currentStep = totalSteps,
+                                etaSeconds = 0,
+                                statusMessage = String.format(
+                                    Locale.US,
+                                    "RAM only · %.1fs/step · %ds · Not saved",
+                                    sps,
+                                    totalSec
+                                )
+                            )
+                        }
+                    } else if (ok && tempPng.exists()) {
                         val finalFile = withContext(ioDispatcher) {
                             if (snapshot.outputFormat == "JPG") {
                                 convertPngToJpg(tempPng) ?: tempPng
@@ -495,6 +669,7 @@ class DiffusionViewModel(
                                 latestImagePath = path,
                                 previewBitmap = preview ?: state.previewBitmap,
                                 isShowingPreview = false,
+                                incognitoResultReady = false,
                                 historyImages = listOf(path) + state.historyImages.filterNot { p -> p == path },
                                 thumbnails = if (thumb != null) state.thumbnails + (path to thumb) else state.thumbnails,
                                 progress = 100,
@@ -511,6 +686,7 @@ class DiffusionViewModel(
                                 )
                             )
                         }
+                        refreshGallery()
                     } else {
                         _uiState.update { it.copy(statusMessage = "Image ${i + 1}/$batch failed.") }
                         break
@@ -541,6 +717,35 @@ class DiffusionViewModel(
     }
 
     fun saveLatestToGallery(context: Context) {
+        val rawIncognito = incognitoRawBitmap
+        if (_uiState.value.isIncognito && rawIncognito != null) {
+            scope.launch(ioDispatcher) {
+                val saved = runCatching {
+                    val name = "v8core_${System.currentTimeMillis()}.png"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/v8core")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+                    resolver.openOutputStream(uri)?.use { out ->
+                        rawIncognito.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    true
+                }.getOrDefault(false)
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(statusMessage = if (saved) "Saved copy to Pictures/v8core" else "Save failed")
+                    }
+                }
+            }
+            return
+        }
         val path = _uiState.value.latestImagePath ?: return
         val file = File(path)
         if (!file.exists()) return
@@ -577,7 +782,33 @@ class DiffusionViewModel(
                     )
                 }
             }
+            if (saved) refreshGallery()
         }
+    }
+
+    private fun decodeGalleryBitmap(
+        item: GalleryImageItem,
+        maxDim: Int,
+        context: Context? = null
+    ): ImageBitmap? {
+        if (item.filePath.isNotBlank() && File(item.filePath).exists()) {
+            return decodeSampledBitmap(item.filePath, maxDim)
+        }
+        if (context != null && item.uriString.isNotBlank()) {
+            return runCatching {
+                val uri = Uri.parse(item.uriString)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+        return null
     }
 
     private fun convertPngToJpg(pngFile: File): File? {

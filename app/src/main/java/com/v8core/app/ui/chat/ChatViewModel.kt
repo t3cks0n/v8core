@@ -11,6 +11,7 @@ import com.v8core.app.engine.InferenceEngine
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.util.EncodedChatImage
+import com.v8core.app.util.InMemoryImageAttachment
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,9 @@ data class PendingChatImage(
 data class ChatUiState(
     val sessions: List<ChatSession> = emptyList(),
     val activeSession: ChatSession = ChatSession(),
+    val isIncognito: Boolean = false,
+    val incognitoMessages: List<ChatMessage> = emptyList(),
+    val incognitoThumbnails: Map<String, Bitmap> = emptyMap(),
     val inputText: String = "",
     val pendingImage: PendingChatImage? = null,
     val isEncodingImage: Boolean = false,
@@ -48,7 +52,10 @@ data class ChatUiState(
     val liveEtaSec: Int = 0,
     val liveRssMb: Int = 0,
     val errorMessage: String? = null
-)
+) {
+    val displayedMessages: List<ChatMessage>
+        get() = if (isIncognito) incognitoMessages else activeSession.messages
+}
 
 class ChatViewModel(
     private val engine: InferenceEngine,
@@ -56,7 +63,9 @@ class ChatViewModel(
     private val scope: CoroutineScope,
     private val configProvider: () -> RuntimeConfig = { RuntimeConfig() },
     private val onBusyChanged: (Boolean) -> Unit = {},
+    private val onIncognitoChanged: (Boolean) -> Unit = {},
     private val encodeImageUri: ((Uri) -> EncodedChatImage?)? = null,
+    private val encodeImageUriInMemory: ((Uri) -> InMemoryImageAttachment?)? = null,
     private val decodeImageThumb: ((String) -> Bitmap?)? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
@@ -68,6 +77,7 @@ class ChatViewModel(
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var generationJob: Job? = null
+    private var previousSessionId: String? = null
 
     init {
         scope.launch(ioDispatcher) {
@@ -88,27 +98,109 @@ class ChatViewModel(
         _uiState.update { it.copy(inputText = text, errorMessage = null) }
     }
 
-    fun attachImage(uri: Uri) {
-        val encoder = encodeImageUri ?: return
-        if (_uiState.value.isEncodingImage || _uiState.value.isGenerating) return
-        _uiState.update { it.copy(isEncodingImage = true, errorMessage = null) }
-        scope.launch(ioDispatcher) {
-            val encoded = encoder(uri)
-            if (encoded == null) {
-                _uiState.update { it.copy(isEncodingImage = false, errorMessage = "Failed to load selected image.") }
-                return@launch
-            }
-            val thumb = decodeImageThumb?.invoke(encoded.thumbnailPath)
+    fun toggleIncognito() {
+        setIncognito(!_uiState.value.isIncognito)
+    }
+
+    fun setIncognito(enabled: Boolean) {
+        val current = _uiState.value
+        if (current.isIncognito == enabled) return
+        if (enabled) {
+            previousSessionId = current.activeSession.id
             _uiState.update {
                 it.copy(
-                    isEncodingImage = false,
-                    pendingImage = PendingChatImage(
-                        thumbnailPath = encoded.thumbnailPath,
-                        base64Jpeg = encoded.base64Jpeg,
-                        previewBitmap = thumb,
-                        maxEdgePx = maxOf(encoded.width, encoded.height)
-                    )
+                    isIncognito = true,
+                    incognitoMessages = emptyList(),
+                    incognitoThumbnails = emptyMap(),
+                    pendingImage = null,
+                    inputText = "",
+                    isThinkingActive = false,
+                    telemetryPhase = "",
+                    liveGenTokens = 0,
+                    errorMessage = null
                 )
+            }
+            onIncognitoChanged(true)
+        } else {
+            burnIncognito()
+        }
+    }
+
+    fun burnIncognito() {
+        if (_uiState.value.isGenerating) {
+            stopGeneration()
+        }
+        val restoreId = previousSessionId
+        previousSessionId = null
+        _uiState.update { state ->
+            val restored = restoreId?.let { id ->
+                state.sessions.firstOrNull { it.id == id }
+            } ?: state.activeSession
+            state.copy(
+                isIncognito = false,
+                activeSession = restored,
+                incognitoMessages = emptyList(),
+                incognitoThumbnails = emptyMap(),
+                pendingImage = null,
+                inputText = "",
+                isThinkingActive = false,
+                telemetryPhase = "",
+                liveGenTokens = 0,
+                liveTtftMs = 0L,
+                liveElapsedMs = 0L,
+                liveTokPerSec = 0f,
+                liveEtaSec = 0,
+                errorMessage = null
+            )
+        }
+        onIncognitoChanged(false)
+        scope.launch { engine.resetLlm() }
+    }
+
+    fun attachImage(uri: Uri) {
+        if (_uiState.value.isEncodingImage || _uiState.value.isGenerating) return
+        val incognito = _uiState.value.isIncognito
+        _uiState.update { it.copy(isEncodingImage = true, errorMessage = null) }
+        scope.launch(ioDispatcher) {
+            if (incognito) {
+                val memEnc = encodeImageUriInMemory?.invoke(uri)
+                if (memEnc == null) {
+                    _uiState.update { it.copy(isEncodingImage = false, errorMessage = "Failed to load selected image.") }
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        isEncodingImage = false,
+                        pendingImage = PendingChatImage(
+                            thumbnailPath = "",
+                            base64Jpeg = memEnc.base64Jpeg,
+                            previewBitmap = memEnc.bitmap,
+                            maxEdgePx = maxOf(memEnc.width, memEnc.height)
+                        )
+                    )
+                }
+            } else {
+                val encoder = encodeImageUri ?: run {
+                    _uiState.update { it.copy(isEncodingImage = false) }
+                    return@launch
+                }
+                val encoded = encoder(uri)
+                if (encoded == null) {
+                    _uiState.update { it.copy(isEncodingImage = false, errorMessage = "Failed to load selected image.") }
+                    return@launch
+                }
+                val thumb = decodeImageThumb?.invoke(encoded.thumbnailPath)
+                _uiState.update {
+                    it.copy(
+                        isEncodingImage = false,
+                        pendingImage = PendingChatImage(
+                            thumbnailPath = encoded.thumbnailPath,
+                            base64Jpeg = encoded.base64Jpeg,
+                            previewBitmap = thumb,
+                            maxEdgePx = maxOf(encoded.width, encoded.height)
+                        )
+                    )
+                }
             }
         }
     }
@@ -189,46 +281,75 @@ class ChatViewModel(
             return
         }
 
+        val isIncognitoTurn = _uiState.value.isIncognito
         val attached = if (overridePrompt == null) _uiState.value.pendingImage else null
         val maxTokens = configProvider().maxNewTokens
-        val priorHistory = _uiState.value.activeSession.messages
+        val sourceMessages = _uiState.value.displayedMessages
+        val priorHistory = sourceMessages
             .filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
             .map { it.role to it.content }
         val userMsg = ChatMessage(
             role = "user",
             content = prompt,
-            imagePath = attached?.thumbnailPath
+            imagePath = if (isIncognitoTurn) null else attached?.thumbnailPath?.takeIf { it.isNotBlank() }
         )
         val assistantMsg = ChatMessage(role = "assistant")
         val now = System.currentTimeMillis()
 
-        val updatedSession = _uiState.value.activeSession.let { s ->
-            val title = if (s.messages.isEmpty()) prompt.take(36) else s.title
-            s.copy(
-                title = title,
-                updatedAt = now,
-                messages = s.messages + userMsg + assistantMsg
-            )
-        }
+        if (isIncognitoTurn) {
+            _uiState.update { state ->
+                val nextThumbs = if (attached?.previewBitmap != null) {
+                    state.incognitoThumbnails + (userMsg.id to attached.previewBitmap)
+                } else {
+                    state.incognitoThumbnails
+                }
+                state.copy(
+                    incognitoMessages = state.incognitoMessages + userMsg + assistantMsg,
+                    incognitoThumbnails = nextThumbs,
+                    inputText = "",
+                    pendingImage = if (overridePrompt == null) null else state.pendingImage,
+                    isGenerating = true,
+                    isThinkingActive = false,
+                    telemetryPhase = "PREFILL",
+                    livePromptChars = prompt.length,
+                    liveGenTokens = 0,
+                    liveMaxTokens = maxTokens,
+                    liveTtftMs = 0L,
+                    liveElapsedMs = 0L,
+                    liveTokPerSec = 0f,
+                    liveEtaSec = 0,
+                    errorMessage = null
+                )
+            }
+        } else {
+            val updatedSession = _uiState.value.activeSession.let { s ->
+                val title = if (s.messages.isEmpty()) prompt.take(36) else s.title
+                s.copy(
+                    title = title,
+                    updatedAt = now,
+                    messages = s.messages + userMsg + assistantMsg
+                )
+            }
 
-        _uiState.update { state ->
-            state.copy(
-                activeSession = updatedSession,
-                sessions = mergeSession(state.sessions, updatedSession),
-                inputText = "",
-                pendingImage = if (overridePrompt == null) null else state.pendingImage,
-                isGenerating = true,
-                isThinkingActive = false,
-                telemetryPhase = "PREFILL",
-                livePromptChars = prompt.length,
-                liveGenTokens = 0,
-                liveMaxTokens = maxTokens,
-                liveTtftMs = 0L,
-                liveElapsedMs = 0L,
-                liveTokPerSec = 0f,
-                liveEtaSec = 0,
-                errorMessage = null
-            )
+            _uiState.update { state ->
+                state.copy(
+                    activeSession = updatedSession,
+                    sessions = mergeSession(state.sessions, updatedSession),
+                    inputText = "",
+                    pendingImage = if (overridePrompt == null) null else state.pendingImage,
+                    isGenerating = true,
+                    isThinkingActive = false,
+                    telemetryPhase = "PREFILL",
+                    livePromptChars = prompt.length,
+                    liveGenTokens = 0,
+                    liveMaxTokens = maxTokens,
+                    liveTtftMs = 0L,
+                    liveElapsedMs = 0L,
+                    liveTokPerSec = 0f,
+                    liveEtaSec = 0,
+                    errorMessage = null
+                )
+            }
         }
         onBusyChanged(true)
 
@@ -327,9 +448,10 @@ class ChatViewModel(
                                 content = displayAnswer,
                                 stats = msgStats,
                                 isThinking = false,
-                                liveTokPerSec = msgStats.decodeTokPerSec
+                                liveTokPerSec = msgStats.decodeTokPerSec,
+                                incognito = isIncognitoTurn
                             )
-                            if (finalSession != null) {
+                            if (!isIncognitoTurn && finalSession != null) {
                                 chatStore.saveSession(finalSession)
                             }
                         }
@@ -361,28 +483,44 @@ class ChatViewModel(
         content: String,
         stats: MessageStats?,
         isThinking: Boolean,
-        liveTokPerSec: Float
+        liveTokPerSec: Float,
+        incognito: Boolean = _uiState.value.isIncognito
     ): ChatSession? {
         var result: ChatSession? = null
         _uiState.update { state ->
-            val updatedMessages = state.activeSession.messages.map { msg ->
-                if (msg.id == assistantId) {
-                    msg.copy(thinking = thinking, content = content, stats = stats)
-                } else {
-                    msg
+            if (incognito) {
+                val updatedMessages = state.incognitoMessages.map { msg ->
+                    if (msg.id == assistantId) {
+                        msg.copy(thinking = thinking, content = content, stats = stats)
+                    } else {
+                        msg
+                    }
                 }
+                state.copy(
+                    incognitoMessages = updatedMessages,
+                    isThinkingActive = isThinking,
+                    liveTokPerSec = liveTokPerSec
+                )
+            } else {
+                val updatedMessages = state.activeSession.messages.map { msg ->
+                    if (msg.id == assistantId) {
+                        msg.copy(thinking = thinking, content = content, stats = stats)
+                    } else {
+                        msg
+                    }
+                }
+                val updatedSession = state.activeSession.copy(
+                    updatedAt = System.currentTimeMillis(),
+                    messages = updatedMessages
+                )
+                result = updatedSession
+                state.copy(
+                    activeSession = updatedSession,
+                    sessions = mergeSession(state.sessions, updatedSession),
+                    isThinkingActive = isThinking,
+                    liveTokPerSec = liveTokPerSec
+                )
             }
-            val updatedSession = state.activeSession.copy(
-                updatedAt = System.currentTimeMillis(),
-                messages = updatedMessages
-            )
-            result = updatedSession
-            state.copy(
-                activeSession = updatedSession,
-                sessions = mergeSession(state.sessions, updatedSession),
-                isThinkingActive = isThinking,
-                liveTokPerSec = liveTokPerSec
-            )
         }
         return result
     }

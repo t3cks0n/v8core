@@ -55,6 +55,8 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -106,6 +108,8 @@ import java.util.Locale
 
 private val PowerBg = Color(0xFF2B1619)
 private val PowerFg = Color(0xFFF87171)
+private val IncognitoViolet = Color(0xFFA78BFA)
+private val IncognitoBg = Color(0xFF1F192E)
 
 @Composable
 fun ChatScreen(
@@ -137,9 +141,10 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.activeSession.messages.size, state.activeSession.messages.lastOrNull()?.content?.length) {
-        if (state.activeSession.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.activeSession.messages.lastIndex)
+    val displayedMessages = state.displayedMessages
+    LaunchedEffect(displayedMessages.size, displayedMessages.lastOrNull()?.content?.length) {
+        if (displayedMessages.isNotEmpty()) {
+            listState.animateScrollToItem(displayedMessages.lastIndex)
         }
     }
 
@@ -247,13 +252,60 @@ fun ChatScreen(
             ChatTopBar(
                 modelName = activeLlmName,
                 isLoaded = isLoaded,
+                isIncognito = state.isIncognito,
                 thinkingEnabled = thinkingEnabled,
+                onToggleIncognito = viewModel::toggleIncognito,
                 onToggleThinking = onToggleThinking,
                 onUnload = onUnload,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onPickModel = onOpenModelsTab,
                 onOpenSettings = onOpenSettings
             )
+
+            AnimatedVisibility(visible = state.isIncognito) {
+                Surface(
+                    color = IncognitoBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.VisibilityOff,
+                            contentDescription = null,
+                            tint = IncognitoViolet,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Incognito Chat · RAM only · Not saved",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = IncognitoViolet,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = viewModel::burnIncognito,
+                            shape = RoundedCornerShape(10.dp),
+                            color = PowerBg,
+                            modifier = Modifier.height(24.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = PowerFg, modifier = Modifier.size(12.dp))
+                                Text("Burn", style = MaterialTheme.typography.labelSmall, color = PowerFg, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
 
             // Detailed Live Loading Telemetry Card (replaces bare "LOADING WEIGHTS..." strip)
             AnimatedVisibility(visible = loadState != null) {
@@ -339,7 +391,7 @@ fun ChatScreen(
                 }
             }
 
-            if (state.activeSession.messages.isEmpty()) {
+            if (displayedMessages.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -353,21 +405,25 @@ fun ChatScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = AccentBlueDim,
+                            color = if (state.isIncognito) IncognitoBg else AccentBlueDim,
                             modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Rounded.Memory,
+                                    if (state.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Memory,
                                     contentDescription = null,
-                                    tint = AccentBlue,
+                                    tint = if (state.isIncognito) IncognitoViolet else AccentBlue,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
-                        Text("v8core", style = MaterialTheme.typography.titleMedium)
+                        Text(if (state.isIncognito) "Incognito" else "v8core", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = if (isLoaded) "Ready on $activeLlmName" else "Load an MNN model to start chatting.",
+                            text = when {
+                                state.isIncognito -> "RAM-only chat · Zero disk trace"
+                                isLoaded -> "Ready on $activeLlmName"
+                                else -> "Load an MNN model to start chatting."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -405,15 +461,16 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(
-                        items = state.activeSession.messages,
+                        items = displayedMessages,
                         key = { it.id },
                         contentType = { it.role }
                     ) { message ->
                         val isActiveStreamingThinking = state.isGenerating &&
                             state.isThinkingActive &&
-                            message.id == state.activeSession.messages.lastOrNull()?.id
+                            message.id == displayedMessages.lastOrNull()?.id
                         ChatMessageItem(
                             message = message,
+                            inMemoryBitmap = state.incognitoThumbnails[message.id],
                             isStreamingThinking = isActiveStreamingThinking,
                             verboseDefault = verboseTelemetry,
                             onCopy = { text -> clipboard.setText(AnnotatedString(text)) }
@@ -426,6 +483,7 @@ fun ChatScreen(
                 text = state.inputText,
                 onTextChange = viewModel::updateInput,
                 isLoaded = isLoaded,
+                isIncognito = state.isIncognito,
                 isGenerating = state.isGenerating,
                 supportsVision = supportsVision,
                 pendingImage = state.pendingImage,
@@ -446,7 +504,9 @@ fun ChatScreen(
 private fun ChatTopBar(
     modelName: String?,
     isLoaded: Boolean,
+    isIncognito: Boolean,
     thinkingEnabled: Boolean,
+    onToggleIncognito: () -> Unit,
     onToggleThinking: () -> Unit,
     onUnload: () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -512,6 +572,23 @@ private fun ChatTopBar(
                 }
                 Spacer(Modifier.width(4.dp))
                 Surface(
+                    onClick = onToggleIncognito,
+                    shape = CircleShape,
+                    color = if (isIncognito) IncognitoBg else ObsidianCard,
+                    border = if (isIncognito) BorderStroke(0.5.dp, IncognitoViolet.copy(alpha = 0.6f)) else null,
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.VisibilityOff,
+                            contentDescription = "Incognito chat",
+                            tint = if (isIncognito) IncognitoViolet else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+                Surface(
                     onClick = onToggleThinking,
                     shape = RoundedCornerShape(14.dp),
                     color = if (thinkingEnabled) AccentBlueDim else ObsidianCard,
@@ -543,6 +620,7 @@ private fun CompactChatComposer(
     text: String,
     onTextChange: (String) -> Unit,
     isLoaded: Boolean,
+    isIncognito: Boolean,
     isGenerating: Boolean,
     supportsVision: Boolean,
     pendingImage: PendingChatImage?,
@@ -677,7 +755,11 @@ private fun CompactChatComposer(
                         decorationBox = { inner ->
                             if (text.isEmpty()) {
                                 Text(
-                                    text = if (isLoaded) "Message..." else "Load a model first",
+                                    text = when {
+                                        !isLoaded -> "Load a model first"
+                                        isIncognito -> "Ask privately (not saved)..."
+                                        else -> "Message..."
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -717,6 +799,7 @@ private fun CompactChatComposer(
 @Composable
 private fun ChatMessageItem(
     message: ChatMessage,
+    inMemoryBitmap: android.graphics.Bitmap? = null,
     isStreamingThinking: Boolean,
     verboseDefault: Boolean,
     onCopy: (String) -> Unit
@@ -730,11 +813,15 @@ private fun ChatMessageItem(
     }
 
     if (isUser) {
-        val imgThumb by produceState<ImageBitmap?>(initialValue = null, key1 = message.imagePath) {
-            val path = message.imagePath
-            if (!path.isNullOrBlank()) {
-                value = withContext(Dispatchers.IO) {
-                    ChatImageEncoder.decodeThumbnail(path)?.asImageBitmap()
+        val imgThumb by produceState<ImageBitmap?>(initialValue = inMemoryBitmap?.asImageBitmap(), key1 = message.imagePath, key2 = inMemoryBitmap) {
+            if (inMemoryBitmap != null) {
+                value = inMemoryBitmap.asImageBitmap()
+            } else {
+                val path = message.imagePath
+                if (!path.isNullOrBlank()) {
+                    value = withContext(Dispatchers.IO) {
+                        ChatImageEncoder.decodeThumbnail(path)?.asImageBitmap()
+                    }
                 }
             }
         }

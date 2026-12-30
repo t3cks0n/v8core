@@ -9,6 +9,7 @@ import com.v8core.app.engine.MnnServerProcessClient
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.engine.StopReason
+import com.v8core.app.service.InferenceForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,15 +30,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * Shares zero native memory with Chat or Diffusion by unloading the active engine first.
  */
 class BenchmarkRunner(
-    context: Context,
+    private val context: Context,
     private val repository: BenchmarkRepository,
     private val scope: CoroutineScope,
     private val unloadActiveEngine: suspend () -> Unit,
     private val onBusyChanged: (Boolean) -> Unit,
     private val onRecordSaved: (BenchmarkRecord) -> Unit = {}
 ) {
-    private val worker = MnnServerProcessClient(context.applicationContext)
-    private val llamaWorker = LlamaServerProcessClient(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val worker = MnnServerProcessClient(appContext)
+    private val llamaWorker = LlamaServerProcessClient(appContext)
     private val cancelRequested = AtomicBoolean(false)
     private var activeJob: Job? = null
 
@@ -57,6 +59,12 @@ class BenchmarkRunner(
         onBusyChanged(true)
 
         activeJob = scope.launch(Dispatchers.IO) {
+            InferenceForegroundService.start(
+                appContext,
+                title = "v8core Benchmark",
+                detail = "Running ${models.first().name}",
+                incognito = false
+            )
             try {
                 _progress.value = BenchmarkProgress(
                     modelName = models.first().name,
@@ -83,6 +91,12 @@ class BenchmarkRunner(
 
                 for ((idx, model) in models.withIndex()) {
                     if (cancelRequested.get()) throw CancellationException("Cancelled")
+                    InferenceForegroundService.update(
+                        appContext,
+                        title = "v8core Benchmark (${idx + 1}/${models.size})",
+                        detail = model.name,
+                        incognito = false
+                    )
                     runSingleModel(
                         model = model,
                         config = config,
@@ -120,6 +134,7 @@ class BenchmarkRunner(
             } finally {
                 worker.unload()
                 llamaWorker.unload()
+                InferenceForegroundService.stop(appContext)
                 onBusyChanged(false)
             }
         }

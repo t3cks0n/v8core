@@ -37,13 +37,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -105,6 +109,8 @@ private val ASPECT_PRESETS = listOf(
 )
 private val PowerBg = Color(0xFF2B1619)
 private val PowerFg = Color(0xFFF87171)
+private val IncognitoViolet = Color(0xFFA78BFA)
+private val IncognitoBg = Color(0xFF1F192E)
 
 @Composable
 fun DiffusionScreen(
@@ -112,6 +118,7 @@ fun DiffusionScreen(
     engineMode: EngineMode,
     activeDiffusionModel: InstalledModel?,
     imeVisible: Boolean,
+    onShareGalleryItem: (com.v8core.app.data.GalleryImageItem) -> Unit = {},
     onUnload: () -> Unit,
     onOpenModelsTab: () -> Unit
 ) {
@@ -159,6 +166,23 @@ fun DiffusionScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
+                        onClick = viewModel::toggleIncognito,
+                        shape = CircleShape,
+                        color = if (state.isIncognito) IncognitoBg else ObsidianCard,
+                        border = if (state.isIncognito) BorderStroke(0.5.dp, IncognitoViolet.copy(alpha = 0.6f)) else BorderStroke(0.5.dp, ObsidianBorder),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.VisibilityOff,
+                                contentDescription = "Incognito diffusion",
+                                tint = if (state.isIncognito) IncognitoViolet else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
                         onClick = onOpenModelsTab,
                         shape = RoundedCornerShape(15.dp),
                         color = ObsidianCard,
@@ -204,6 +228,50 @@ fun DiffusionScreen(
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder.copy(alpha = 0.7f))
+                AnimatedVisibility(visible = state.isIncognito) {
+                    Surface(
+                        color = IncognitoBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = IncognitoViolet,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Incognito Diffusion · RAM only · Gallery & prompts not saved",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = IncognitoViolet,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                onClick = { viewModel.burnIncognitoImage(exitIncognito = false) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = PowerBg,
+                                modifier = Modifier.height(24.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = PowerFg, modifier = Modifier.size(12.dp))
+                                    Text("Burn", style = MaterialTheme.typography.labelSmall, color = PowerFg, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -285,22 +353,73 @@ fun DiffusionScreen(
                                 )
                             }
                         } else {
-                            Surface(
-                                onClick = { viewModel.saveLatestToGallery(context) },
-                                shape = CircleShape,
-                                color = ObsidianBg.copy(alpha = 0.8f),
+                            if (state.isIncognito && state.incognitoResultReady) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = IncognitoBg.copy(alpha = 0.90f),
+                                    border = BorderStroke(0.5.dp, IncognitoViolet.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Not saved to gallery",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IncognitoViolet,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .size(32.dp)
+                                    .padding(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Download,
-                                        contentDescription = "Save to gallery",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                val selectedGal = state.selectedGalleryItem
+                                if (!state.isIncognito && selectedGal != null) {
+                                    Surface(
+                                        onClick = { onShareGalleryItem(selectedGal) },
+                                        shape = CircleShape,
+                                        color = ObsidianBg.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = { viewModel.deleteGalleryItem(selectedGal) },
+                                        shape = CircleShape,
+                                        color = PowerBg.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = PowerFg, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    onClick = { viewModel.saveLatestToGallery(context) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = ObsidianBg.copy(alpha = 0.84f),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Download,
+                                            contentDescription = if (state.isIncognito) "Save Copy" else "Save to gallery",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        if (state.isIncognito) {
+                                            Text("Save Copy", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -318,43 +437,52 @@ fun DiffusionScreen(
                     }
                 }
 
-                if (state.historyImages.isNotEmpty()) {
+                if (!state.isIncognito && state.galleryItems.isNotEmpty()) {
+                    Text(
+                        text = "Recent (${state.galleryItems.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
                     LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 2.dp)
                     ) {
                         items(
-                            items = state.historyImages,
-                            key = { it },
-                            contentType = { "render_thumb" }
-                        ) { imgPath ->
-                            val thumb = state.thumbnails[imgPath]
-                            val selected = imgPath == state.latestImagePath
-                            LaunchedEffect(imgPath) {
-                                if (thumb == null) viewModel.ensureThumbnail(imgPath)
+                            items = state.galleryItems,
+                            key = { it.id },
+                            contentType = { "gallery_thumb" }
+                        ) { item ->
+                            val thumbKey = item.filePath.ifBlank { item.uriString }
+                            val thumb = state.thumbnails[thumbKey]
+                            val selected = state.selectedGalleryItem?.id == item.id ||
+                                (item.filePath.isNotBlank() && item.filePath == state.latestImagePath)
+                            LaunchedEffect(item.id) {
+                                if (thumb == null) viewModel.ensureGalleryThumbnail(context, item)
                             }
                             if (thumb != null) {
                                 Image(
                                     bitmap = thumb,
-                                    contentDescription = null,
+                                    contentDescription = item.displayName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .border(
-                                            width = if (selected) 1.5.dp else 0.dp,
-                                            color = if (selected) AccentBlue else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
+                                            width = if (selected) 1.5.dp else 0.5.dp,
+                                            color = if (selected) AccentBlue else ObsidianBorder,
+                                            shape = RoundedCornerShape(10.dp)
                                         )
-                                        .clickable { viewModel.selectHistoryImage(imgPath) }
+                                        .clickable { viewModel.selectGalleryItem(item) }
                                 )
                             } else {
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(ObsidianCardHigh)
-                                        .clickable { viewModel.selectHistoryImage(imgPath) }
+                                        .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.selectGalleryItem(item) }
                                 )
                             }
                         }

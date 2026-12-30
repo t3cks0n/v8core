@@ -58,6 +58,7 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.util.ChatImageEncoder
 import java.io.File
+import android.content.Intent
 import com.v8core.app.ui.bench.BenchScreen
 import com.v8core.app.ui.bench.BenchViewModel
 import com.v8core.app.ui.chat.ChatScreen
@@ -110,7 +111,9 @@ fun V8CoreApp(app: V8CoreApplication) {
             scope = app.appScope,
             configProvider = { app.latestConfig },
             onBusyChanged = { busy -> app.setBusy(busy) },
+            onIncognitoChanged = { enabled -> app.chatIncognito.value = enabled },
             encodeImageUri = { uri -> ChatImageEncoder.encodeFromUri(app, uri) },
+            encodeImageUriInMemory = { uri -> ChatImageEncoder.encodeUriInMemory(app, uri) },
             decodeImageThumb = { path -> ChatImageEncoder.decodeThumbnail(path) }
         )
     }
@@ -123,6 +126,10 @@ fun V8CoreApp(app: V8CoreApplication) {
             sdUpdateFlow = app.engine.sdUpdate,
             sdPreviewFlow = app.engine.sdPreview,
             previewCacheDir = File(app.cacheDir, "sd_out"),
+            ephemeralCacheDir = app.ephemeralSdDir(),
+            galleryRepository = app.galleryRepository,
+            lastEphemeralBitmapProvider = { app.engine.lastSdEphemeralBitmap() },
+            clearEphemeralBitmap = { app.engine.clearSdEphemeralBitmap() },
             initialPreviewMode = app.latestConfig.sdPreviewMode,
             taesdManager = app.taesdManager,
             taesdPathProvider = { app.resolveTaesdPath() },
@@ -136,6 +143,7 @@ fun V8CoreApp(app: V8CoreApplication) {
                     app.settingsRepository.save(app.latestConfig.copy(sdPreviewMode = mode))
                 }
             },
+            onIncognitoChanged = { enabled -> app.diffusionIncognito.value = enabled },
             onBusyChanged = { busy -> app.setBusy(busy) },
             onMemoryModeChanged = { mode ->
                 app.appScope.launch {
@@ -178,6 +186,30 @@ fun V8CoreApp(app: V8CoreApplication) {
                 page = clamped,
                 animationSpec = TabSwitchSpring
             )
+        }
+    }
+
+    LaunchedEffect(app) {
+        app.chatIncognito.collect { enabled ->
+            chatViewModel.setIncognito(enabled)
+        }
+    }
+
+    LaunchedEffect(app) {
+        app.diffusionIncognito.collect { enabled ->
+            diffusionViewModel.setIncognito(enabled)
+        }
+    }
+
+    LaunchedEffect(app) {
+        app.burnChatSignal.collect {
+            chatViewModel.burnIncognito()
+        }
+    }
+
+    LaunchedEffect(app) {
+        app.burnDiffusionSignal.collect {
+            diffusionViewModel.burnIncognitoImage(exitIncognito = false)
         }
     }
 
@@ -266,6 +298,17 @@ fun V8CoreApp(app: V8CoreApplication) {
                         engineMode = engineMode,
                         activeDiffusionModel = activeModel?.takeIf { it.kind == ModelKind.DIFFUSION },
                         imeVisible = imeVisible,
+                        onShareGalleryItem = { item ->
+                            app.galleryRepository.buildShareIntent(item)?.let { shareIntent ->
+                                runCatching {
+                                    app.startActivity(
+                                        Intent.createChooser(shareIntent, "Share image").apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            }
+                        },
                         onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) }
                     )

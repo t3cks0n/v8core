@@ -13,7 +13,9 @@ import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.engine.SdPreviewMode
+import com.v8core.app.service.InferenceForegroundService
 import com.v8core.app.util.ChatImageEncoder
+import java.util.UUID
 import com.v8core.app.hf.HfBrowseCategory
 import com.v8core.app.hf.HfParamFilter
 import com.v8core.app.hf.HfSortOrder
@@ -135,7 +137,11 @@ class DebugControlServer(
                     config = app.latestConfig,
                     lastError = app.engine.lastError() ?: app.benchmarkRunner.lastError.value,
                     loadState = app.engine.loadState.value,
-                    supportsVision = app.engine.supportsVision.value
+                    supportsVision = app.engine.supportsVision.value,
+                    chatIncognito = app.chatIncognito.value,
+                    diffusionIncognito = app.diffusionIncognito.value,
+                    fgsActive = InferenceForegroundService.isRunning.get(),
+                    galleryCount = app.galleryRepository.listGalleryImages().size
                 )
                 200 to json.toString()
             }
@@ -202,17 +208,74 @@ class DebugControlServer(
                 200 to JSONObject().put("ok", true).toString()
             }
 
+            method == "POST" && path == "/incognito" -> {
+                val scope = query["scope"]?.trim()?.lowercase() ?: "all"
+                val enabled = query["enabled"]?.trim()?.lowercase() != "false"
+                when (scope) {
+                    "chat" -> app.chatIncognito.value = enabled
+                    "diffusion", "sd" -> app.diffusionIncognito.value = enabled
+                    "all" -> {
+                        app.chatIncognito.value = enabled
+                        app.diffusionIncognito.value = enabled
+                    }
+                    else -> return 400 to JSONObject().put("ok", false).put("error", "Invalid scope").toString()
+                }
+                200 to JSONObject()
+                    .put("ok", true)
+                    .put("chatIncognito", app.chatIncognito.value)
+                    .put("diffusionIncognito", app.diffusionIncognito.value)
+                    .toString()
+            }
+
+            method == "POST" && path == "/incognito/burn" -> {
+                val scope = query["scope"]?.trim()?.lowercase() ?: "all"
+                when (scope) {
+                    "chat" -> {
+                        app.burnChatSignal.tryEmit(1)
+                        app.chatIncognito.value = false
+                        runBlocking { app.engine.resetLlm() }
+                    }
+                    "diffusion", "sd" -> {
+                        app.burnDiffusionSignal.tryEmit(1)
+                        app.engine.clearSdEphemeralBitmap()
+                        app.wipeEphemeralSdDir()
+                    }
+                    "all" -> {
+                        app.burnChatSignal.tryEmit(1)
+                        app.burnDiffusionSignal.tryEmit(1)
+                        app.chatIncognito.value = false
+                        app.diffusionIncognito.value = false
+                        app.engine.clearSdEphemeralBitmap()
+                        app.wipeEphemeralSdDir()
+                        runBlocking { app.engine.resetLlm() }
+                    }
+                    else -> return 400 to JSONObject().put("ok", false).put("error", "Invalid scope").toString()
+                }
+                200 to JSONObject()
+                    .put("ok", true)
+                    .put("burned", scope)
+                    .put("chatIncognito", app.chatIncognito.value)
+                    .put("diffusionIncognito", app.diffusionIncognito.value)
+                    .put("ephemeralEmpty", app.ephemeralSdDir().listFiles().isNullOrEmpty())
+                    .toString()
+            }
+
             method == "POST" && path == "/chat/send" -> {
                 val payload = if (body.isNotBlank()) runCatching { JSONObject(body) }.getOrNull() ?: JSONObject() else JSONObject()
                 val prompt = extractPrompt(query, body)
                 if (prompt.isBlank()) {
                     return 400 to JSONObject().put("ok", false).put("error", "Missing prompt").toString()
                 }
+                val isIncognitoTurn = app.chatIncognito.value || payload.optBoolean("incognito", false)
                 val imagePath = (query["imagePath"] ?: payload.optString("imagePath", "")).trim()
                 val imageB64 = if (imagePath.isNotBlank()) {
-                    val encoded = ChatImageEncoder.encodeFromFile(app, File(imagePath))
-                        ?: return 400 to JSONObject().put("ok", false).put("error", "Failed to encode image: $imagePath").toString()
-                    encoded.base64Jpeg
+                    if (isIncognitoTurn) {
+                        ChatImageEncoder.encodeFileInMemory(File(imagePath))?.base64Jpeg
+                            ?: return 400 to JSONObject().put("ok", false).put("error", "Failed to encode image: $imagePath").toString()
+                    } else {
+                        ChatImageEncoder.encodeFromFile(app, File(imagePath))?.base64Jpeg
+                            ?: return 400 to JSONObject().put("ok", false).put("error", "Failed to encode image: $imagePath").toString()
+                    }
                 } else {
                     null
                 }
@@ -253,6 +316,8 @@ class DebugControlServer(
                 val ok = errMsg == null
                 val resp = JSONObject()
                     .put("ok", ok)
+                    .put("incognito", isIncognitoTurn)
+                    .put("savedToDisk", false)
                     .put("thinking", thinking.toString())
                     .put("answer", answer.toString())
                     .put("stats", statsJson)
@@ -313,12 +378,23 @@ class DebugControlServer(
                     rawPreviewMode
                 }
                 val previewFile = if (previewMode != SdPreviewMode.OFF) app.liveSdPreviewFile() else null
+                val incognito = app.diffusionIncognito.value ||
+                    (if (payload.has("incognito")) payload.optBoolean("incognito", false) else query["incognito"]?.lowercase() == "true")
                 val jobId = "sd_${System.currentTimeMillis()}"
-                val outFile = File(app.modelRepository.outputsDir, "dbg_$jobId.png")
+                val outFile = if (incognito) {
+                    File(app.ephemeralSdDir(), "tmp_${UUID.randomUUID()}.png")
+                } else {
+                    File(app.modelRepository.outputsDir, "dbg_$jobId.png")
+                }
 
                 sdJobStatus = JSONObject()
                     .put("running", true)
                     .put("jobId", jobId)
+                    .put("incognito", incognito)
+                    .put("savedToGallery", false)
+                    .put("tempCleaned", false)
+                    .put("renderedBytes", 0L)
+                    .put("fgsActive", InferenceForegroundService.isRunning.get())
                     .put("step", 0)
                     .put("totalSteps", steps)
                     .put("progress", 0.0)
@@ -331,7 +407,7 @@ class DebugControlServer(
                     .put("previewUpdates", 0)
                     .put("previewBytes", 0L)
                     .put("rssMb", 0)
-                    .put("outputPath", outFile.absolutePath)
+                    .put("outputPath", if (incognito) JSONObject.NULL else outFile.absolutePath)
                     .put("outputBytes", 0L)
                     .put("error", JSONObject.NULL)
 
@@ -360,7 +436,8 @@ class DebugControlServer(
                             samplerId = sampler,
                             taesdPath = resolvedTaesd,
                             previewMode = previewMode,
-                            previewPath = previewFile?.absolutePath
+                            previewPath = previewFile?.absolutePath,
+                            incognito = incognito
                         )
                     ) { pct ->
                         val pid = app.engine.workerPid()
@@ -370,6 +447,11 @@ class DebugControlServer(
                         sdJobStatus = JSONObject()
                             .put("running", true)
                             .put("jobId", jobId)
+                            .put("incognito", incognito)
+                            .put("savedToGallery", false)
+                            .put("tempCleaned", false)
+                            .put("renderedBytes", 0L)
+                            .put("fgsActive", InferenceForegroundService.isRunning.get())
                             .put("step", upd?.step ?: 0)
                             .put("totalSteps", steps)
                             .put("progress", pct.toDouble())
@@ -382,15 +464,21 @@ class DebugControlServer(
                             .put("previewUpdates", app.engine.lastSdPreviewCount())
                             .put("previewBytes", app.engine.lastSdPreviewBytes())
                             .put("rssMb", peakRss)
-                            .put("outputPath", outFile.absolutePath)
-                            .put("outputBytes", if (outFile.exists()) outFile.length() else 0L)
+                            .put("outputPath", if (incognito) JSONObject.NULL else outFile.absolutePath)
+                            .put("outputBytes", if (!incognito && outFile.exists()) outFile.length() else 0L)
                             .put("error", JSONObject.NULL)
                     }
                     val elapsed = (System.nanoTime() - startNs) / 1_000_000_000.0
-                    val bytes = if (outFile.exists()) outFile.length() else 0L
+                    val bytes = if (incognito) app.engine.lastSdEphemeralBytes() else (if (outFile.exists()) outFile.length() else 0L)
+                    val tempCleaned = if (incognito) app.engine.lastSdTempCleaned() else true
                     sdJobStatus = JSONObject()
                         .put("running", false)
                         .put("jobId", jobId)
+                        .put("incognito", incognito)
+                        .put("savedToGallery", false)
+                        .put("tempCleaned", tempCleaned)
+                        .put("renderedBytes", bytes)
+                        .put("fgsActive", InferenceForegroundService.isRunning.get())
                         .put("step", if (ok) steps else sdJobStatus.optInt("step", 0))
                         .put("totalSteps", steps)
                         .put("progress", if (ok) 100.0 else sdJobStatus.optDouble("progress", 0.0))
@@ -403,14 +491,15 @@ class DebugControlServer(
                         .put("previewUpdates", app.engine.lastSdPreviewCount())
                         .put("previewBytes", app.engine.lastSdPreviewBytes())
                         .put("rssMb", peakRss)
-                        .put("outputPath", outFile.absolutePath)
-                        .put("outputBytes", bytes)
+                        .put("outputPath", if (incognito) JSONObject.NULL else outFile.absolutePath)
+                        .put("outputBytes", if (incognito) 0L else bytes)
                         .put("error", if (ok) JSONObject.NULL else (app.engine.lastError() ?: "Diffusion failed"))
                 }
                 200 to JSONObject()
                     .put("ok", true)
                     .put("started", true)
                     .put("jobId", jobId)
+                    .put("incognito", incognito)
                     .put("taesdUsed", resolvedTaesd != null)
                     .put("previewMode", previewMode.cliArg)
                     .toString()
@@ -657,12 +746,20 @@ class DebugControlServer(
             config: RuntimeConfig,
             lastError: String?,
             loadState: EngineLoadState? = null,
-            supportsVision: Boolean = false
+            supportsVision: Boolean = false,
+            chatIncognito: Boolean = false,
+            diffusionIncognito: Boolean = false,
+            fgsActive: Boolean = false,
+            galleryCount: Int = 0
         ): JSONObject = JSONObject()
             .put("tab", tab)
             .put("engineMode", engineMode)
             .put("activeModel", activeModel ?: JSONObject.NULL)
             .put("supportsVision", supportsVision)
+            .put("chatIncognito", chatIncognito)
+            .put("diffusionIncognito", diffusionIncognito)
+            .put("fgsActive", fgsActive)
+            .put("galleryCount", galleryCount)
             .put("workerPid", workerPid ?: JSONObject.NULL)
             .put("workerRssMb", workerRssMb)
             .put("workerVszMb", workerVszMb)

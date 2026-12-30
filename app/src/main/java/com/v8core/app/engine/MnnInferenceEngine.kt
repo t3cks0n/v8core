@@ -69,6 +69,10 @@ class MnnInferenceEngine(
     fun lastSdVaeDecodeSec(): Float = sdClient.lastVaeDecodeSeconds()
     fun lastSdPreviewCount(): Int = sdClient.lastPreviewCount()
     fun lastSdPreviewBytes(): Long = sdClient.lastPreviewBytes()
+    fun lastSdEphemeralBitmap(): android.graphics.Bitmap? = sdClient.lastEphemeralBitmap()
+    fun lastSdEphemeralBytes(): Long = sdClient.lastEphemeralBytes()
+    fun lastSdTempCleaned(): Boolean = sdClient.lastTempCleaned()
+    fun clearSdEphemeralBitmap() = sdClient.clearEphemeralBitmap()
 
     fun workerPid(): Int = when {
         llamaClient.isRunning -> llamaClient.currentPid

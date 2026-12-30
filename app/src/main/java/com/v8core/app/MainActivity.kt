@@ -3,6 +3,7 @@ package com.v8core.app
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -36,8 +37,18 @@ class MainActivity : ComponentActivity() {
         val app = application as V8CoreApplication
         setContent {
             val config by app.settingsRepository.configFlow.collectAsState(initial = app.latestConfig)
+            val chatIncognito by app.chatIncognito.collectAsState()
+            val diffusionIncognito by app.diffusionIncognito.collectAsState()
             LaunchedEffect(config.immersiveFullscreen) {
                 applySystemBars(config.immersiveFullscreen)
+            }
+            val blockScreenshots = (chatIncognito || diffusionIncognito) && config.incognitoBlockScreenshots
+            LaunchedEffect(blockScreenshots) {
+                if (blockScreenshots) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
             V8CoreTheme {
                 V8CoreApp(app = app)

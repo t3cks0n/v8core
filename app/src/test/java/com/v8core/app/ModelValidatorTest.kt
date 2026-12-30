@@ -126,7 +126,7 @@ class ModelValidatorTest {
     }
 
     @Test
-    fun detectsGgufImageAndLlmFilesWhileSkippingTinyFiles() {
+    fun detectsGgufImageAndLlmFilesExcludesMmprojAndPairsIt() {
         val root = temp.newFolder("gguf_root")
         val imgDir = File(root, "imagemodels").apply { mkdirs() }
         val imgGguf = File(imgDir, "dreamshaper-7-lcm-q4_0.gguf")
@@ -135,6 +135,9 @@ class ModelValidatorTest {
         val llmGguf = File(root, "LFM3-Omni-2B-heretic.i1-Q4_K_M.gguf")
         llmGguf.writeBytes(ByteArray(6 * 1024 * 1024))
 
+        val mmproj = File(root, "mmproj-LFM3-Omni-2B-Q4_K_M.gguf")
+        mmproj.writeBytes(ByteArray(6 * 1024 * 1024))
+
         val tinyGguf = File(root, "tiny-metadata.gguf")
         tinyGguf.writeBytes(ByteArray(1024))
 
@@ -142,15 +145,19 @@ class ModelValidatorTest {
         assertEquals(2, discovered.size)
 
         val byName = discovered.associateBy { it.name }
+        assertFalse(byName.containsKey("mmproj-LFM3-Omni-2B-Q4_K_M"))
+
         val imgModel = byName["dreamshaper-7-lcm-q4_0"]!!
         assertEquals(ModelKind.DIFFUSION, imgModel.kind)
         assertEquals("GGUF", imgModel.validation.backendTag)
-        assertFalse(imgModel.validation.isValid)
+        assertTrue(imgModel.validation.isValid)
 
         val llmModel = byName["LFM3-Omni-2B-heretic.i1-Q4_K_M"]!!
         assertEquals(ModelKind.LLM, llmModel.kind)
         assertEquals("GGUF", llmModel.validation.backendTag)
-        assertFalse(llmModel.validation.isValid)
+        assertEquals("Q4_K_M", llmModel.validation.quantTag)
+        assertEquals(mmproj.absolutePath, llmModel.validation.pairedMmprojPath)
+        assertTrue(llmModel.validation.isValid)
     }
 
     @Test
@@ -169,10 +176,10 @@ class ModelValidatorTest {
         val byName = discovered.associateBy { it.name }
         assertEquals(ModelKind.DIFFUSION, byName["dreamshaper-lcm"]!!.kind)
         assertEquals("SAFETENSORS", byName["dreamshaper-lcm"]!!.validation.backendTag)
-        assertFalse(byName["dreamshaper-lcm"]!!.validation.isValid)
+        assertTrue(byName["dreamshaper-lcm"]!!.validation.isValid)
 
         assertEquals(ModelKind.DIFFUSION, byName["v1-5-pruned"]!!.kind)
         assertEquals("CKPT", byName["v1-5-pruned"]!!.validation.backendTag)
-        assertFalse(byName["v1-5-pruned"]!!.validation.isValid)
+        assertTrue(byName["v1-5-pruned"]!!.validation.isValid)
     }
 }

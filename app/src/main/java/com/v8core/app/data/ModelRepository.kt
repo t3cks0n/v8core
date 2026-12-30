@@ -24,7 +24,9 @@ data class InstalledModel(
     val autoDiffusionType: Int? = validation.autoDiffusionType,
     val supportsImg2Img: Boolean = validation.supportsImg2Img,
     val metadataSummary: String = validation.metadataSummary,
-    val backendTag: String = validation.backendTag
+    val backendTag: String = validation.backendTag,
+    val quantTag: String? = validation.quantTag,
+    val pairedMmprojPath: String? = validation.pairedMmprojPath
 ) {
     val configPath: String
         get() = File(path, "config.json").absolutePath
@@ -92,7 +94,9 @@ class ModelRepository(private val context: Context) {
                         autoDiffusionType = d.validation.autoDiffusionType,
                         supportsImg2Img = d.validation.supportsImg2Img,
                         metadataSummary = d.validation.metadataSummary,
-                        backendTag = d.validation.backendTag
+                        backendTag = d.validation.backendTag,
+                        quantTag = d.validation.quantTag,
+                        pairedMmprojPath = d.validation.pairedMmprojPath
                     )
                 )
             }

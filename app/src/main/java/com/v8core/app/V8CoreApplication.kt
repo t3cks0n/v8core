@@ -15,7 +15,6 @@ import com.v8core.app.data.ModelRepository
 import com.v8core.app.data.SettingsRepository
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MnnInferenceEngine
-import com.v8core.app.engine.NativeBridge
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.hf.HfDownloadManager
 import com.v8core.app.hf.HfHubClient
@@ -112,7 +111,7 @@ class V8CoreApplication : Application() {
 
         appScope.launch {
             modelRepository.ensureDirectories()
-            Log.i(TAG, "NativeBridge warm-check: loaded=${NativeBridge.isLoaded} err=${NativeBridge.loadError}")
+            Log.i(TAG, "Isolated workers ready (mnn-server, llama-server, sd-cli)")
         }
         appScope.launch {
             settingsRepository.configFlow.collect { cfg ->
@@ -168,15 +167,19 @@ class V8CoreApplication : Application() {
             latestConfig = cfg
             val ok = when (model.kind) {
                 ModelKind.LLM -> {
+                    val isGguf = model.backendTag.equals("GGUF", ignoreCase = true)
+                    val targetPath = if (isGguf) model.path else model.configPath
                     Log.i(
                         TAG,
-                        "loadLlm(mnn-server) ${model.name} (${String.format("%.1f", model.validation.sizeMb)} MB) t=${cfg.threads} dyo=${cfg.dynamicOption} pin=${cfg.pinBigCores} think=${cfg.enableThinking}"
+                        "loadLlm(${if (isGguf) "llama.cpp" else "MNN"}) ${model.name} (${String.format("%.1f", model.validation.sizeMb)} MB)"
                     )
                     engine.loadLlm(
-                        configPath = model.configPath,
+                        configPath = targetPath,
                         config = cfg,
                         modelSizeMb = model.validation.sizeMb,
-                        tmpPath = ""
+                        tmpPath = "",
+                        backendTag = model.backendTag,
+                        modelName = model.name
                     )
                 }
                 ModelKind.DIFFUSION -> engine.loadDiffusion(
@@ -199,6 +202,12 @@ class V8CoreApplication : Application() {
         engine.unloadAll()
         _activeModel.value = null
         return loadModel(current, overrideConfig = newConfig)
+    }
+
+    fun cancelActiveLoad() {
+        engine.cancelLoad()
+        _isLoadingModel.value = false
+        _isBusy.value = false
     }
 
     suspend fun unloadActiveModel() {

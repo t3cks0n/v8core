@@ -6,9 +6,13 @@ import com.v8core.app.bench.BenchmarkConfig
 import com.v8core.app.bench.BenchmarkPhase
 import com.v8core.app.bench.BenchmarkPreset
 import com.v8core.app.bench.BenchmarkRecord
+import com.v8core.app.engine.DiffusionRunRequest
+import com.v8core.app.engine.DiffusionSampler
+import com.v8core.app.engine.EngineLoadState
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -121,7 +125,8 @@ class DebugControlServer(
                     modelCount = models.size,
                     benchRunning = app.benchmarkRunner.isRunning,
                     config = app.latestConfig,
-                    lastError = app.engine.lastError() ?: app.benchmarkRunner.lastError.value
+                    lastError = app.engine.lastError() ?: app.benchmarkRunner.lastError.value,
+                    loadState = app.engine.loadState.value
                 )
                 200 to json.toString()
             }
@@ -135,6 +140,8 @@ class DebugControlServer(
                             .put("name", m.name)
                             .put("type", m.kind.name)
                             .put("backendTag", m.backendTag)
+                            .put("quantTag", m.quantTag ?: JSONObject.NULL)
+                            .put("pairedMmprojPath", m.pairedMmprojPath ?: JSONObject.NULL)
                             .put("sizeMb", m.validation.sizeMb.toDouble())
                             .put("path", m.path)
                             .put("isActive", m.path == activePath)
@@ -234,6 +241,67 @@ class DebugControlServer(
                 (if (ok) 200 else 500) to resp.toString()
             }
 
+            method == "POST" && path == "/diffusion/generate" -> {
+                val payload = if (body.isNotBlank()) runCatching { JSONObject(body) }.getOrNull() ?: JSONObject() else JSONObject()
+                val modelQuery = (query["model"] ?: payload.optString("model", "")).trim()
+                val prompt = (query["prompt"] ?: payload.optString("prompt", "")).trim()
+                if (prompt.isBlank()) {
+                    return 400 to JSONObject().put("ok", false).put("error", "Missing prompt").toString()
+                }
+                val match = scanLocalModels().firstOrNull {
+                    it.kind == com.v8core.app.data.ModelKind.DIFFUSION &&
+                        it.validation.isValid &&
+                        (modelQuery.isEmpty() || it.name.contains(modelQuery, ignoreCase = true))
+                } ?: return 404 to JSONObject().put("ok", false).put("error", "SD model not found").toString()
+
+                val steps = (query["steps"]?.toIntOrNull() ?: payload.optInt("steps", 4)).coerceIn(1, 30)
+                val cfg = (query["cfg"]?.toDoubleOrNull() ?: payload.optDouble("cfg", 1.5)).toFloat().coerceIn(1.0f, 15.0f)
+                val sampler = DiffusionSampler.fromName(query["sampler"] ?: payload.optString("sampler", "lcm"))
+                val width = (query["width"]?.toIntOrNull() ?: payload.optInt("width", 512)).coerceIn(256, 768)
+                val height = (query["height"]?.toIntOrNull() ?: payload.optInt("height", 512)).coerceIn(256, 768)
+                val neg = (query["negativePrompt"] ?: payload.optString("negativePrompt", "")).trim()
+                val seed = query["seed"]?.toIntOrNull() ?: payload.optInt("seed", 42)
+                val outFile = File(app.modelRepository.outputsDir, "dbg_sd_${System.currentTimeMillis()}.png")
+
+                val startNs = System.nanoTime()
+                var peakRss = 0
+                val loaded = runBlocking { app.loadModel(match) }
+                if (!loaded) {
+                    return 500 to JSONObject().put("ok", false).put("error", app.engine.lastError() ?: "Load failed").toString()
+                }
+                val ok = runBlocking {
+                    app.engine.runDiffusion(
+                        DiffusionRunRequest(
+                            prompt = prompt,
+                            outputPath = outFile.absolutePath,
+                            width = width,
+                            height = height,
+                            steps = steps,
+                            seed = seed,
+                            cfgScale = cfg,
+                            clipSkip = 1,
+                            negativePrompt = neg,
+                            batchCount = 1,
+                            samplerId = sampler
+                        )
+                    ) { _ ->
+                        val pid = app.engine.workerPid()
+                        if (pid > 0) peakRss = maxOf(peakRss, ProcessMemory.readRssMb(pid))
+                    }
+                }
+                val elapsedSec = (System.nanoTime() - startNs) / 1_000_000_000.0
+                val bytes = if (outFile.exists()) outFile.length() else 0L
+                val resp = JSONObject()
+                    .put("ok", ok)
+                    .put("model", match.name)
+                    .put("outputPath", outFile.absolutePath)
+                    .put("bytes", bytes)
+                    .put("elapsedSec", elapsedSec)
+                    .put("peakRssMb", peakRss)
+                if (!ok) resp.put("error", app.engine.lastError() ?: "Diffusion failed")
+                (if (ok) 200 else 500) to resp.toString()
+            }
+
             method == "POST" && path == "/bench/run" -> {
                 val modelQuery = query["model"]?.trim().orEmpty()
                 val preset = when (query["preset"]?.lowercase()) {
@@ -243,12 +311,10 @@ class DebugControlServer(
                 }
                 val repeats = query["repeats"]?.toIntOrNull()?.coerceIn(1, 3) ?: 1
                 val match = scanLocalModels().firstOrNull {
-                    it.validation.isValid &&
-                        !it.backendTag.equals("GGUF", ignoreCase = true) &&
-                        !it.backendTag.equals("SAFETENSORS", ignoreCase = true) &&
-                        !it.backendTag.equals("CKPT", ignoreCase = true) &&
+                    it.kind == com.v8core.app.data.ModelKind.LLM &&
+                        it.validation.isValid &&
                         (modelQuery.isEmpty() || it.name.contains(modelQuery, ignoreCase = true))
-                } ?: return 404 to JSONObject().put("ok", false).put("error", "MNN LLM not found").toString()
+                } ?: return 404 to JSONObject().put("ok", false).put("error", "LLM not found").toString()
 
                 val cfg = BenchmarkConfig(
                     preset = preset,
@@ -439,7 +505,8 @@ class DebugControlServer(
             modelCount: Int,
             benchRunning: Boolean,
             config: RuntimeConfig,
-            lastError: String?
+            lastError: String?,
+            loadState: EngineLoadState? = null
         ): JSONObject = JSONObject()
             .put("tab", tab)
             .put("engineMode", engineMode)
@@ -452,6 +519,23 @@ class DebugControlServer(
             .put("benchRunning", benchRunning)
             .put("config", configToJson(config))
             .put("lastError", lastError ?: JSONObject.NULL)
+            .put(
+                "loadState",
+                if (loadState != null) {
+                    JSONObject()
+                        .put("modelName", loadState.modelName)
+                        .put("backend", loadState.backend)
+                        .put("phase", loadState.phase)
+                        .put("elapsedMs", loadState.elapsedMs)
+                        .put("liveRssMb", loadState.liveRssMb)
+                        .put("liveVszMb", loadState.liveVszMb)
+                        .put("expectedSizeMb", loadState.expectedSizeMb.toDouble())
+                        .put("configSummary", loadState.configSummary)
+                        .put("latestLogLine", loadState.latestLogLine)
+                } else {
+                    JSONObject.NULL
+                }
+            )
 
         fun configToJson(c: RuntimeConfig): JSONObject = JSONObject()
             .put("threads", c.threads)

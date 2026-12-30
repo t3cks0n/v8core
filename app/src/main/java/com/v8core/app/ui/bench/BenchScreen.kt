@@ -413,10 +413,9 @@ fun BenchScreen(
                     ) {
                         items(items = state.availableModels, key = { it.id }) { model ->
                             val isGguf = model.backendTag.equals("GGUF", ignoreCase = true)
-                            val selected = !isGguf && model.path == state.selectedModel?.path
+                            val selected = model.path == state.selectedModel?.path
                             val sizeMb = model.validation.sizeMb
                             val vaColor = when {
-                                isGguf -> StatusAmber
                                 sizeMb < 1536f -> StatusGreen
                                 sizeMb <= 2560f -> StatusAmber
                                 else -> DangerRed
@@ -427,24 +426,23 @@ fun BenchScreen(
                                 String.format(Locale.US, "%.0f MB", sizeMb)
                             }
                             val vaLabel = when {
-                                isGguf -> "llama.cpp soon"
                                 sizeMb < 1536f -> "32-bit Safe"
                                 sizeMb <= 2560f -> "Tight VA"
                                 else -> "Heavy VA"
                             }
                             Surface(
                                 onClick = {
-                                    if (!isGguf && model.validation.isValid) {
+                                    if (model.validation.isValid) {
                                         viewModel.selectModel(model)
                                         showModelPicker = false
                                     }
                                 },
-                                enabled = !isGguf && model.validation.isValid,
+                                enabled = model.validation.isValid,
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) AccentBlueDim else ObsidianCard,
                                 border = BorderStroke(
                                     width = if (selected) 1.dp else 0.5.dp,
-                                    color = if (selected) AccentBlue else ObsidianBorder
+                                    color = if (selected) AccentBlue else if (isGguf) StatusAmber.copy(alpha = 0.35f) else ObsidianBorder
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -474,7 +472,7 @@ fun BenchScreen(
                                         Text(
                                             text = model.name,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = if (isGguf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
@@ -484,7 +482,7 @@ fun BenchScreen(
                                             color = if (isGguf) Color(0xFF3A2A12) else ObsidianCardHigh
                                         ) {
                                             Text(
-                                                text = if (isGguf) "GGUF" else "MNN",
+                                                text = if (isGguf) "llama.cpp" else "MNN",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (isGguf) StatusAmber else AccentBlue,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

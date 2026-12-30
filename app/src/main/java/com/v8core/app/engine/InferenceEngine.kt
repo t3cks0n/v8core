@@ -1,10 +1,13 @@
 package com.v8core.app.engine
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 interface InferenceEngine {
     val mode: StateFlow<EngineMode>
+    val loadState: StateFlow<EngineLoadState?>
+        get() = MutableStateFlow(null)
 
     suspend fun loadLlm(
         configPath: String,
@@ -12,6 +15,19 @@ interface InferenceEngine {
         modelSizeMb: Float = 0f,
         tmpPath: String = ""
     ): Boolean
+
+    suspend fun loadLlm(
+        configPath: String,
+        config: RuntimeConfig = RuntimeConfig(),
+        modelSizeMb: Float = 0f,
+        tmpPath: String = "",
+        backendTag: String = "MNN",
+        modelName: String = ""
+    ): Boolean = loadLlm(configPath, config, modelSizeMb, tmpPath)
+
+    fun cancelLoad() {}
+
+    fun cancelDiffusion() {}
 
     suspend fun updateLlmConfig(overrideJson: String): Boolean = false
 

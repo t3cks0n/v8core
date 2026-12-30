@@ -23,7 +23,9 @@ data class ModelValidationResult(
     val autoDiffusionType: Int? = null,
     val supportsImg2Img: Boolean = false,
     val metadataSummary: String = "",
-    val backendTag: String = "MNN"
+    val backendTag: String = "MNN",
+    val quantTag: String? = null,
+    val pairedMmprojPath: String? = null
 )
 
 data class DiscoveredModel(
@@ -44,6 +46,10 @@ object ModelValidator {
         "qwen-image", "hassaku", "sd-"
     )
     private val GGUF_IMAGE_DIRS = setOf("diffusion", "sd", "image", "images", "imagemodels")
+    private val QUANT_REGEX = Regex(
+        "(?<![A-Za-z0-9])(IQ[1-4]_[A-Z0-9_]+|Q[2-8]_[0-9A-Z_]+|FP16|F16|BF16|FP32|INT4|INT8)(?![A-Za-z0-9])",
+        RegexOption.IGNORE_CASE
+    )
     private val LLM_MODEL_REGEX = Regex(""""llm_model"\s*:\s*"([^"]+)"""")
     private val QUANT_BIT_REGEX = Regex(""""quant_bit"\s*:\s*(\d+)""")
     private val PRECISION_REGEX = Regex(""""precision"\s*:\s*"([^"]+)"""")
@@ -91,7 +97,8 @@ object ModelValidator {
             } else if (child.isFile &&
                 child.name.endsWith(".gguf", ignoreCase = true) &&
                 child.length() >= MIN_GGUF_BYTES &&
-                !child.name.startsWith(".")
+                !child.name.startsWith(".") &&
+                !child.name.contains("mmproj", ignoreCase = true)
             ) {
                 out.add(buildGgufModel(root, child))
             } else if (child.isFile &&
@@ -113,22 +120,33 @@ object ModelValidator {
             GGUF_IMAGE_KEYWORDS.any { kw -> lowerName.contains(kw) || fullPathLower.contains("/$kw") } ||
             Regex("(^|[^a-z0-9])sd([^a-z0-9]|$)").containsMatchIn(lowerName)
         val kind = if (isDiffusion) ModelKind.DIFFUSION else ModelKind.LLM
-        val pendingMsg = if (isDiffusion) "sd.cpp backend pending" else "llama.cpp backend pending"
         val sizeBytes = file.length()
+        val quant = QUANT_REGEX.find(file.name)?.groupValues?.getOrNull(1)?.uppercase()
+        val pairedMmproj = if (!isDiffusion) {
+            file.parentFile?.listFiles { f ->
+                f.isFile && f.name.endsWith(".gguf", ignoreCase = true) &&
+                    f.name.contains("mmproj", ignoreCase = true)
+            }?.firstOrNull()?.absolutePath
+        } else {
+            null
+        }
+        val summary = if (isDiffusion) "stable-diffusion.cpp" else "llama.cpp · ctx 2048"
         return DiscoveredModel(
             name = file.nameWithoutExtension,
             relativeGroup = computeRelativeGroup(root, file),
             kind = kind,
             path = file.absolutePath,
             validation = ModelValidationResult(
-                isValid = false,
+                isValid = true,
                 sizeBytes = sizeBytes,
                 sizeMb = sizeBytes / BYTES_PER_MB,
                 missingFiles = emptyList(),
                 mnnFileCount = 0,
-                summary = pendingMsg,
-                metadataSummary = pendingMsg,
-                backendTag = "GGUF"
+                summary = summary,
+                metadataSummary = summary,
+                backendTag = "GGUF",
+                quantTag = quant,
+                pairedMmprojPath = pairedMmproj
             )
         )
     }
@@ -136,20 +154,20 @@ object ModelValidator {
     private fun buildSdCheckpointModel(root: File, file: File): DiscoveredModel {
         val extTag = if (file.name.endsWith(".safetensors", ignoreCase = true)) "SAFETENSORS" else "CKPT"
         val sizeBytes = file.length()
-        val pendingMsg = "sd.cpp / diffusers backend pending"
+        val summary = "stable-diffusion.cpp"
         return DiscoveredModel(
             name = file.nameWithoutExtension,
             relativeGroup = computeRelativeGroup(root, file),
             kind = ModelKind.DIFFUSION,
             path = file.absolutePath,
             validation = ModelValidationResult(
-                isValid = false,
+                isValid = true,
                 sizeBytes = sizeBytes,
                 sizeMb = sizeBytes / BYTES_PER_MB,
                 missingFiles = emptyList(),
                 mnnFileCount = 0,
-                summary = pendingMsg,
-                metadataSummary = pendingMsg,
+                summary = summary,
+                metadataSummary = summary,
                 backendTag = extTag
             )
         )

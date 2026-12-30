@@ -100,7 +100,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
 import com.v8core.app.engine.DiffusionModelTypes
+import com.v8core.app.engine.EngineLoadState
 import com.v8core.app.engine.EngineMode
+import com.v8core.app.ui.components.ModelLoadingTelemetryCard
 import com.v8core.app.hf.HfBrowseCategory
 import com.v8core.app.hf.HfDownloadState
 import com.v8core.app.hf.HfDownloadStatus
@@ -129,7 +131,9 @@ fun ModelsScreen(
     viewModel: ModelsViewModel,
     engineMode: EngineMode,
     activeModel: InstalledModel?,
+    loadState: EngineLoadState? = null,
     isBusy: Boolean,
+    onCancelLoad: () -> Unit = {},
     onModelLoaded: (ModelKind) -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -381,7 +385,9 @@ fun ModelsScreen(
                 state = state,
                 engineMode = engineMode,
                 activeModel = activeModel,
+                loadState = loadState,
                 isBusy = isBusy,
+                onCancelLoad = onCancelLoad,
                 showPathsPanel = showPathsPanel,
                 onTogglePaths = { showPathsPanel = !showPathsPanel },
                 onEnableAllFiles = {
@@ -455,7 +461,9 @@ private fun LocalModelsPane(
     state: ModelsUiState,
     engineMode: EngineMode,
     activeModel: InstalledModel?,
+    loadState: EngineLoadState?,
     isBusy: Boolean,
+    onCancelLoad: () -> Unit,
     showPathsPanel: Boolean,
     onTogglePaths: () -> Unit,
     onEnableAllFiles: () -> Unit,
@@ -476,48 +484,56 @@ private fun LocalModelsPane(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item(key = "active_engine", contentType = "status_strip") {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ObsidianCard,
-                border = BorderStroke(0.5.dp, ObsidianBorder),
-                modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (loadState != null) {
+                ModelLoadingTelemetryCard(
+                    loadState = loadState,
+                    onCancel = onCancelLoad,
+                    compact = true
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianCard,
+                    border = BorderStroke(0.5.dp, ObsidianBorder),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
                 ) {
-                    val isLoaded = engineMode != EngineMode.IDLE
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (isLoaded) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    val statusLabel = when (engineMode) {
-                        EngineMode.IDLE -> "Engine Idle · NEON"
-                        EngineMode.LLM -> "LLM: ${activeModel?.name ?: "loaded"}"
-                        EngineMode.DIFFUSION -> "SD: ${activeModel?.name ?: "loaded"}"
-                    }
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (isLoaded) {
-                        Surface(
-                            onClick = { if (!isBusy) onUnload() },
-                            shape = RoundedCornerShape(10.dp),
-                            color = ObsidianCardHigh,
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val isLoaded = engineMode != EngineMode.IDLE
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isLoaded) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val statusLabel = when (engineMode) {
+                            EngineMode.IDLE -> "Engine Idle · NEON"
+                            EngineMode.LLM -> "LLM: ${activeModel?.name ?: "loaded"}"
+                            EngineMode.DIFFUSION -> "SD: ${activeModel?.name ?: "selected"}"
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isLoaded) {
+                            Surface(
+                                onClick = { if (!isBusy) onUnload() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = ObsidianCardHigh,
+                                modifier = Modifier.height(28.dp)
                             ) {
-                                Text("Unload", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Unload", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -529,9 +545,9 @@ private fun LocalModelsPane(
             Row(
                 modifier = Modifier.fillMaxWidth().height(32.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                listOf(ModelFilter.ALL to "All", ModelFilter.LLM to "LLM", ModelFilter.DIFFUSION to "SD").forEach { (f, label) ->
+                ModelFilter.entries.forEach { f ->
                     val selected = state.filter == f
                     Surface(
                         onClick = { onFilter(f) },
@@ -539,9 +555,9 @@ private fun LocalModelsPane(
                         color = if (selected) AccentBlueDim else ObsidianCard,
                         modifier = Modifier.height(30.dp)
                     ) {
-                        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                text = label,
+                                text = f.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -714,16 +730,84 @@ private fun LocalModelsPane(
                     )
                 }
             }
+        } else if (state.filter == ModelFilter.ALL) {
+            val mnnList = state.models.filter { it.kind == ModelKind.LLM && it.backendTag.equals("MNN", ignoreCase = true) }
+            val ggufList = state.models.filter { it.kind == ModelKind.LLM && it.backendTag.equals("GGUF", ignoreCase = true) }
+            val sdList = state.models.filter { it.kind == ModelKind.DIFFUSION }
+
+            if (mnnList.isNotEmpty()) {
+                item(key = "hdr_mnn", contentType = "sec_hdr") {
+                    Text("MNN · ${mnnList.size}", style = MaterialTheme.typography.labelSmall, color = AccentBlue, modifier = Modifier.padding(top = 4.dp, start = 2.dp))
+                }
+                items(items = mnnList, key = { it.id }, contentType = { "mnn_llm" }) { model ->
+                    CompactModelCard(
+                        model = model,
+                        isActive = activeModel?.id == model.id,
+                        isBusy = isBusy,
+                        onLoad = { onLoad(model) },
+                        onUnload = onUnload,
+                        onDelete = { onDelete(model) }
+                    )
+                }
+            }
+            if (ggufList.isNotEmpty()) {
+                item(key = "hdr_gguf", contentType = "sec_hdr") {
+                    Text("LLAMA.CPP GGUF · ${ggufList.size}", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF59E0B), modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+                }
+                items(items = ggufList, key = { it.id }, contentType = { "gguf_llm" }) { model ->
+                    GgufLlmModelCard(
+                        model = model,
+                        isActive = activeModel?.id == model.id,
+                        isBusy = isBusy,
+                        onLoad = { onLoad(model) },
+                        onUnload = onUnload,
+                        onDelete = { onDelete(model) }
+                    )
+                }
+            }
+            if (sdList.isNotEmpty()) {
+                item(key = "hdr_sd", contentType = "sec_hdr") {
+                    Text("STABLE DIFFUSION · ${sdList.size}", style = MaterialTheme.typography.labelSmall, color = AccentPurple, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+                }
+                items(items = sdList, key = { it.id }, contentType = { "sd_model" }) { model ->
+                    SdModelCard(
+                        model = model,
+                        isActive = activeModel?.id == model.id,
+                        isBusy = isBusy,
+                        onSelect = { onLoad(model) },
+                        onUnload = onUnload,
+                        onDelete = { onDelete(model) }
+                    )
+                }
+            }
         } else {
-            items(items = state.filteredModels, key = { it.id }, contentType = { it.kind.name }) { model ->
-                CompactModelCard(
-                    model = model,
-                    isActive = activeModel?.id == model.id,
-                    isBusy = isBusy,
-                    onLoad = { onLoad(model) },
-                    onUnload = onUnload,
-                    onDelete = { onDelete(model) }
-                )
+            items(items = state.filteredModels, key = { it.id }, contentType = { it.backendTag }) { model ->
+                when {
+                    model.kind == ModelKind.DIFFUSION -> SdModelCard(
+                        model = model,
+                        isActive = activeModel?.id == model.id,
+                        isBusy = isBusy,
+                        onSelect = { onLoad(model) },
+                        onUnload = onUnload,
+                        onDelete = { onDelete(model) }
+                    )
+                    model.backendTag.equals("GGUF", ignoreCase = true) -> GgufLlmModelCard(
+                        model = model,
+                        isActive = activeModel?.id == model.id,
+                        isBusy = isBusy,
+                        onLoad = { onLoad(model) },
+                        onUnload = onUnload,
+                        onDelete = { onDelete(model) }
+                    )
+                    else -> CompactModelCard(
+                        model = model,
+                        isActive = activeModel?.id == model.id,
+                        isBusy = isBusy,
+                        onLoad = { onLoad(model) },
+                        onUnload = onUnload,
+                        onDelete = { onDelete(model) }
+                    )
+                }
             }
         }
     }
@@ -1362,6 +1446,188 @@ private fun HfRepoDetailSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GgufLlmModelCard(
+    model: InstalledModel,
+    isActive: Boolean,
+    isBusy: Boolean,
+    onLoad: () -> Unit,
+    onUnload: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val amber = Color(0xFFF59E0B)
+    val amberDim = Color(0xFF3A2A12)
+    val borderColor = if (isActive) StatusGreen.copy(alpha = 0.65f) else amber.copy(alpha = 0.35f)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianCard,
+        border = BorderStroke(0.75.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(64.dp)
+                    .background(if (isActive) StatusGreen else amber)
+            )
+            Column(
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = model.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(shape = RoundedCornerShape(6.dp), color = amberDim) {
+                        Text("llama.cpp", style = MaterialTheme.typography.labelSmall, color = amber, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                    }
+                    model.quantTag?.let { q ->
+                        Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
+                            Text(q, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                        }
+                    }
+                    Surface(
+                        onClick = { if (!isBusy && !isActive) onLoad() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isActive) StatusGreen.copy(alpha = 0.18f) else amber,
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isActive) "Loaded" else "Load",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isActive) StatusGreen else Color(0xFF1A1204),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (isActive) {
+                        Surface(
+                            onClick = { if (!isBusy) onUnload() },
+                            shape = CircleShape,
+                            color = Color(0xFF2B1619),
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Unload", tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                    IconButton(onClick = { if (!isBusy) onDelete() }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f MB · GGUF · ctx 2048 · in-place", model.validation.sizeMb),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (model.pairedMmprojPath != null) {
+                        Surface(shape = RoundedCornerShape(5.dp), color = AccentPurpleDim) {
+                            Text("mmproj", style = MaterialTheme.typography.labelSmall, color = AccentPurple, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SdModelCard(
+    model: InstalledModel,
+    isActive: Boolean,
+    isBusy: Boolean,
+    onSelect: () -> Unit,
+    onUnload: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianCard,
+        border = BorderStroke(0.5.dp, if (isActive) StatusGreen.copy(alpha = 0.6f) else AccentPurple.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = model.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(shape = RoundedCornerShape(6.dp), color = AccentPurpleDim) {
+                    Text(
+                        text = "SD · ${model.backendTag}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AccentPurple,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+                Surface(
+                    onClick = { if (!isBusy && !isActive) onSelect() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isActive) StatusGreen.copy(alpha = 0.18f) else AccentPurple,
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (isActive) "Active" else "Select",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isActive) StatusGreen else Color(0xFF1A0B2E),
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (isActive) {
+                    Surface(
+                        onClick = { if (!isBusy) onUnload() },
+                        shape = CircleShape,
+                        color = Color(0xFF2B1619),
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Unload", tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+                IconButton(onClick = { if (!isBusy) onDelete() }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                }
+            }
+            Text(
+                text = String.format(Locale.US, "%.1f MB · sd-cli · 0 MB idle", model.validation.sizeMb),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

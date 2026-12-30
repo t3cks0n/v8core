@@ -12,7 +12,6 @@ android {
             minorApiLevel = 1
         }
     }
-    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "com.v8core.app"
@@ -23,18 +22,6 @@ android {
 
         ndk {
             abiFilters += "armeabi-v7a"
-        }
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DANDROID_STL=c++_shared",
-                    "-DANDROID_ARM_NEON=ON",
-                    "-DCMAKE_MAKE_PROGRAM=C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe",
-                    "-DMNN_ROOT=E:/v8core/third_party/MNN"
-                )
-                cppFlags += "-std=c++17 -O3 -mtune=cortex-a53"
-            }
         }
     }
 
@@ -66,14 +53,11 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libmnn_server.so"
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
+            keepDebugSymbols += listOf(
+                "**/libmnn_server.so",
+                "**/libllama_server.so",
+                "**/libsd_cli.so"
+            )
         }
     }
 }

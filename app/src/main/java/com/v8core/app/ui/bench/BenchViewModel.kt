@@ -87,18 +87,18 @@ class BenchViewModel(
                 hasAllFilesAccess = app.hasAllFilesAccess()
             ).filter {
                 it.kind == ModelKind.LLM &&
+                    it.validation.isValid &&
                     !it.backendTag.equals("SAFETENSORS", ignoreCase = true) &&
                     !it.backendTag.equals("CKPT", ignoreCase = true)
             }.sortedWith(
-                compareBy<InstalledModel> { !it.validation.isValid }
+                compareBy<InstalledModel> { it.backendTag.equals("GGUF", ignoreCase = true) }
                     .thenBy { it.validation.sizeMb }
             )
 
             _uiState.update { state ->
-                val selectable = models.filter { it.validation.isValid && !it.backendTag.equals("GGUF", ignoreCase = true) }
-                val stillPresent = selectable.firstOrNull { it.path == state.selectedModel?.path }
-                val fallback = selectable.firstOrNull { it.name.contains("DAN-Qwen3-1.7B", ignoreCase = true) }
-                    ?: selectable.firstOrNull()
+                val stillPresent = models.firstOrNull { it.path == state.selectedModel?.path }
+                val fallback = models.firstOrNull { it.name.contains("DAN-Qwen3-1.7B", ignoreCase = true) }
+                    ?: models.firstOrNull()
                 state.copy(
                     availableModels = models,
                     selectedModel = stillPresent ?: fallback

@@ -22,27 +22,49 @@ object MemoryMode {
 }
 
 object DiffusionSampler {
-    const val PNDM = 0
+    const val LCM = 0
     const val EULER = 1
     const val EULER_A = 2
     const val DPM_PP_2M = 3
-    const val LCM = 4
+    const val HEUN = 4
+    const val DPM2 = 5
 
     val all: List<Pair<Int, String>> = listOf(
         LCM to "LCM",
         EULER to "Euler",
         EULER_A to "Euler a",
         DPM_PP_2M to "DPM++ 2M",
-        PNDM to "PNDM"
+        HEUN to "Heun",
+        DPM2 to "DPM2"
     )
 
     fun label(id: Int): String = when (id) {
+        LCM -> "LCM"
         EULER -> "Euler"
         EULER_A -> "Euler a"
         DPM_PP_2M -> "DPM++ 2M"
-        LCM -> "LCM"
-        PNDM -> "PNDM"
-        else -> "PNDM"
+        HEUN -> "Heun"
+        DPM2 -> "DPM2"
+        else -> "LCM"
+    }
+
+    fun cliName(id: Int): String = when (id) {
+        LCM -> "lcm"
+        EULER -> "euler"
+        EULER_A -> "euler_a"
+        DPM_PP_2M -> "dpm++2m"
+        HEUN -> "heun"
+        DPM2 -> "dpm2"
+        else -> "lcm"
+    }
+
+    fun fromName(raw: String?): Int = when (raw?.trim()?.lowercase(Locale.US)) {
+        "euler" -> EULER
+        "euler_a", "euler-a", "eulera" -> EULER_A
+        "dpm++2m", "dpmpp2m", "dpm2m" -> DPM_PP_2M
+        "heun" -> HEUN
+        "dpm2" -> DPM2
+        else -> LCM
     }
 }
 
@@ -238,6 +260,19 @@ data class GenerationStats(
     val decodeTokensPerSecond: Float
         get() = if (decodeUs > 0L) generatedTokens * 1_000_000f / decodeUs else 0f
 }
+
+data class EngineLoadState(
+    val modelName: String,
+    val backend: String,
+    val phase: String,
+    val elapsedMs: Long = 0L,
+    val workerPid: Int? = null,
+    val liveRssMb: Int = 0,
+    val liveVszMb: Int = 0,
+    val expectedSizeMb: Float = 0f,
+    val configSummary: String = "",
+    val latestLogLine: String = ""
+)
 
 enum class EngineMode {
     IDLE,

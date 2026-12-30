@@ -130,7 +130,6 @@ fun DiffusionScreen(
         }
     }
 
-    val isSana = state.modelType == DiffusionModelTypes.SANA
     val previewBitmap = state.previewBitmap
     val isLoaded = activeDiffusionModel != null
     val resLabel = "${state.width}×${state.height}"
@@ -517,7 +516,7 @@ fun DiffusionScreen(
                         }
                     }
 
-                    if (isSana) {
+                    if (false) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -633,12 +632,12 @@ fun DiffusionScreen(
                         onValueChange = { viewModel.updateResolution(state.width, ((it / 64f).roundToInt() * 64).coerceIn(256, 768)) }
                     )
 
-                    if (!isSana) {
+                    if (!isLoaded) {
                         Text(
-                            text = "Static SD 1.5 graphs lock to 512×512; dynamic/SANA uses exact W×H",
+                            text = "Select a .gguf / .safetensors / .ckpt model in Models → SD",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
+                            maxLines = 1
                         )
                     }
                 }
@@ -780,53 +779,14 @@ fun DiffusionScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showAdvanced = !showAdvanced },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    if (state.isGenerating && state.latestLogLine.isNotBlank()) {
                         Text(
-                            "Model Override",
+                            text = "> ${state.latestLogLine}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Icon(
-                            if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    AnimatedVisibility(visible = showAdvanced) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                DiffusionModelTypes.SD_1_5 to "SD 1.5",
-                                DiffusionModelTypes.TAIYI to "Taiyi",
-                                DiffusionModelTypes.SANA to "SANA"
-                            ).forEach { (code, name) ->
-                                val selected = state.modelType == code
-                                Surface(
-                                    onClick = { viewModel.updateModelType(code) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) AccentBlueDim else ObsidianCardHigh,
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            name,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -867,12 +827,11 @@ fun DiffusionScreen(
                             )
                         }
                         Button(
-                            onClick = viewModel::generate,
-                            enabled = !state.isGenerating,
+                            onClick = { if (state.isGenerating) viewModel.cancelGeneration() else viewModel.generate() },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = AccentBlue,
-                                contentColor = Color(0xFF081426)
+                                containerColor = if (state.isGenerating) Color(0xFFEF4444) else AccentBlue,
+                                contentColor = if (state.isGenerating) Color.White else Color(0xFF081426)
                             ),
                             modifier = Modifier.fillMaxWidth().height(42.dp)
                         ) {
@@ -880,7 +839,7 @@ fun DiffusionScreen(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = when {
-                                    state.isGenerating -> "Generating..."
+                                    state.isGenerating -> "Stop Generation"
                                     state.batchCount > 1 -> "Generate ${state.batchCount}"
                                     else -> "Generate"
                                 },

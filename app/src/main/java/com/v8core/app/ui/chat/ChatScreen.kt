@@ -76,6 +76,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.v8core.app.data.ChatMessage
+import com.v8core.app.engine.EngineLoadState
+import com.v8core.app.ui.components.ModelLoadingTelemetryCard
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
 import com.v8core.app.ui.theme.ObsidianBg
@@ -95,9 +97,11 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     activeLlmName: String?,
     isLoadingModel: Boolean,
+    loadState: EngineLoadState? = null,
     thinkingEnabled: Boolean,
     verboseTelemetry: Boolean,
     onToggleThinking: () -> Unit,
+    onCancelLoad: () -> Unit = {},
     onUnload: () -> Unit,
     onOpenModelsTab: () -> Unit,
     onOpenSettings: () -> Unit
@@ -227,9 +231,21 @@ fun ChatScreen(
                 onOpenSettings = onOpenSettings
             )
 
-            // Live monospace telemetry strip
+            // Detailed Live Loading Telemetry Card (replaces bare "LOADING WEIGHTS..." strip)
+            AnimatedVisibility(visible = loadState != null) {
+                loadState?.let { ls ->
+                    ModelLoadingTelemetryCard(
+                        loadState = ls,
+                        onCancel = onCancelLoad,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            // Live monospace generation telemetry strip
             val liveLine = when {
-                isLoadingModel -> "LOADING WEIGHTS..."
+                loadState != null -> null
+                isLoadingModel -> "Preparing engine..."
                 state.isGenerating && state.telemetryPhase == "PREFILL" -> {
                     val elapsedSec = state.liveElapsedMs / 1000f
                     String.format(

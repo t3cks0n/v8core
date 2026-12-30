@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.v8core.app.V8CoreApplication
 import com.v8core.app.data.ModelKind
+import com.v8core.app.engine.EngineLoadState
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.ui.bench.BenchScreen
@@ -92,6 +93,7 @@ fun V8CoreApp(app: V8CoreApplication) {
     val activeModel by app.activeModel.collectAsState()
     val isBusy by app.isBusy.collectAsState()
     val isLoadingModel by app.isLoadingModel.collectAsState()
+    val loadState by app.engine.loadState.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = app.latestConfig)
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -113,6 +115,7 @@ fun V8CoreApp(app: V8CoreApplication) {
             engine = app.engine,
             modelRepository = app.modelRepository,
             scope = app.appScope,
+            sdUpdateFlow = app.engine.sdUpdate,
             onBusyChanged = { busy -> app.setBusy(busy) },
             onMemoryModeChanged = { mode ->
                 app.appScope.launch {
@@ -228,9 +231,11 @@ fun V8CoreApp(app: V8CoreApplication) {
                         viewModel = chatViewModel,
                         activeLlmName = activeModel?.takeIf { it.kind == ModelKind.LLM }?.name,
                         isLoadingModel = isLoadingModel,
+                        loadState = loadState,
                         thinkingEnabled = config.enableThinking,
                         verboseTelemetry = config.verboseTelemetry,
                         onToggleThinking = toggleThinking,
+                        onCancelLoad = { app.cancelActiveLoad() },
                         onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) },
                         onOpenSettings = { showSettings = true }
@@ -250,7 +255,9 @@ fun V8CoreApp(app: V8CoreApplication) {
                         viewModel = modelsViewModel,
                         engineMode = engineMode,
                         activeModel = activeModel,
+                        loadState = loadState,
                         isBusy = isBusy,
+                        onCancelLoad = { app.cancelActiveLoad() },
                         onModelLoaded = { kind ->
                             navigateToTab(if (kind == ModelKind.LLM) V8Tab.CHAT else V8Tab.DIFFUSION)
                         }

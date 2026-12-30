@@ -65,10 +65,11 @@ class RuntimeConfigTest {
         assertEquals(0, MemoryMode.LOW_RAM)
         assertEquals(2, MemoryMode.BALANCED)
         assertEquals(1, MemoryMode.FAST)
-        assertEquals(0, DiffusionSampler.PNDM)
+        assertEquals(0, DiffusionSampler.LCM)
         assertEquals(1, DiffusionSampler.EULER)
         assertEquals(2, DiffusionSampler.EULER_A)
         assertEquals(3, DiffusionSampler.DPM_PP_2M)
-        assertEquals(4, DiffusionSampler.LCM)
+        assertEquals(4, DiffusionSampler.HEUN)
+        assertEquals(5, DiffusionSampler.DPM2)
     }
 }

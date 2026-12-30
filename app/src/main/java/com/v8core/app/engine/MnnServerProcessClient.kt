@@ -1,6 +1,8 @@
 package com.v8core.app.engine
 
 import android.content.Context
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -33,7 +35,9 @@ class MnnServerProcessClient(
     @Volatile private var activeConnection: HttpURLConnection? = null
     @Volatile private var lastError: String? = null
     @Volatile private var lastLoadMs: Long = 0L
+    @Volatile private var latestFilteredLine: String = ""
     private val cancelRequested = AtomicBoolean(false)
+    private val loadCancelled = AtomicBoolean(false)
     private val logRing = ArrayDeque<String>(LOG_RING_CAPACITY)
 
     val isRunning: Boolean
@@ -59,11 +63,17 @@ class MnnServerProcessClient(
     suspend fun load(
         configPath: String,
         config: RuntimeConfig,
-        kvReuseOverride: Boolean? = null
+        kvReuseOverride: Boolean? = null,
+        expectedSizeMb: Float = 0f,
+        onLoadState: (EngineLoadState) -> Unit = {}
     ): Boolean {
         unload()
         val loadStartNs = System.nanoTime()
         lastLoadMs = 0L
+        loadCancelled.set(false)
+        latestFilteredLine = ""
+        val modelName = File(configPath).parentFile?.name ?: "MNN"
+        val cfgSummary = "${config.threads}T · dyo${if (config.dynamicOption == 0) 0 else 8} · ${if (config.pinBigCores) "A53" else "any"}"
         val bin = File(context.applicationInfo.nativeLibraryDir, SERVER_LIB_NAME)
         if (!bin.exists()) {
             lastError = "Missing ${bin.absolutePath}"
@@ -85,6 +95,18 @@ class MnnServerProcessClient(
         lastError = null
         cancelRequested.set(false)
 
+        onLoadState(
+            EngineLoadState(
+                modelName = modelName,
+                backend = "MNN",
+                phase = "Spawning worker",
+                elapsedMs = 0L,
+                expectedSizeMb = expectedSizeMb,
+                configSummary = cfgSummary,
+                latestLogLine = "Launching $SERVER_LIB_NAME"
+            )
+        )
+
         val proc = try {
             ProcessBuilder(argv)
                 .redirectErrorStream(true)
@@ -103,9 +125,24 @@ class MnnServerProcessClient(
             activeConfig = config
             workerPid = pid
         }
+        latestFilteredLine = "Spawning $SERVER_LIB_NAME (PID ${if (pid > 0) pid else "?"})"
         startLogDrain(proc)
 
-        val ready = waitForReady(proc, port, READY_TIMEOUT_MS)
+        val ready = waitForReady(
+            proc = proc,
+            port = port,
+            timeoutMs = READY_TIMEOUT_MS,
+            startNs = loadStartNs,
+            modelName = modelName,
+            expectedSizeMb = expectedSizeMb,
+            cfgSummary = cfgSummary,
+            onLoadState = onLoadState
+        )
+        if (loadCancelled.get()) {
+            lastError = "Load cancelled"
+            unload()
+            return false
+        }
         if (!ready) {
             val tail = snapshotLogs()
             lastError = if (tail.isNotBlank()) tail else "mnn-server failed to become ready"
@@ -121,6 +158,11 @@ class MnnServerProcessClient(
             "mnn-server ready on 127.0.0.1:$port pid=$livePid load=${lastLoadMs}ms rss=${ProcessMemory.readRssMb(livePid)}MB vm=${ProcessMemory.readVmSizeMb(livePid)}MB"
         )
         return true
+    }
+
+    fun cancelLoad() {
+        loadCancelled.set(true)
+        unload()
     }
 
     fun generateStream(
@@ -382,8 +424,10 @@ class MnnServerProcessClient(
     fun unload() {
         stop()
         val proc: Process?
+        val cachedPid: Int
         synchronized(lock) {
             proc = process
+            cachedPid = workerPid
             process = null
             activePort = -1
             activeModelPath = ""
@@ -394,20 +438,66 @@ class MnnServerProcessClient(
             val exited = runCatching { proc.waitFor(500L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
             if (!exited || proc.isAlive) {
                 runCatching { proc.destroyForcibly() }
+                if (cachedPid > 0) {
+                    runCatching { Os.kill(cachedPid, OsConstants.SIGKILL) }
+                }
                 runCatching { proc.waitFor(500L, TimeUnit.MILLISECONDS) }
             }
-            Log.i(TAG, "mnn-server stopped")
+            Log.i(TAG, "mnn-server stopped (pid=$cachedPid)")
+        } else if (cachedPid > 0) {
+            runCatching { Os.kill(cachedPid, OsConstants.SIGKILL) }
         }
     }
 
-    private suspend fun waitForReady(proc: Process, port: Int, timeoutMs: Long): Boolean {
+    private suspend fun waitForReady(
+        proc: Process,
+        port: Int,
+        timeoutMs: Long,
+        startNs: Long,
+        modelName: String,
+        expectedSizeMb: Float,
+        cfgSummary: String,
+        onLoadState: (EngineLoadState) -> Unit
+    ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (!proc.isAlive) return false
+            if (loadCancelled.get() || !proc.isAlive) return false
             if (probeReady(port, "/api/status") || probeReady(port, "/v1/models")) {
+                val pid = currentPid
+                onLoadState(
+                    EngineLoadState(
+                        modelName = modelName,
+                        backend = "MNN",
+                        phase = "Warming server",
+                        elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L),
+                        workerPid = pid.takeIf { it > 0 },
+                        liveRssMb = ProcessMemory.readRssMb(pid),
+                        liveVszMb = ProcessMemory.readVmSizeMb(pid),
+                        expectedSizeMb = expectedSizeMb,
+                        configSummary = cfgSummary,
+                        latestLogLine = latestFilteredLine
+                    )
+                )
                 return true
             }
-            delay(200L)
+            val pid = currentPid
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            val rss = ProcessMemory.readRssMb(pid)
+            onLoadState(
+                EngineLoadState(
+                    modelName = modelName,
+                    backend = "MNN",
+                    phase = if (rss > 20) "Loading weights" else "Spawning worker",
+                    elapsedMs = elapsedMs,
+                    workerPid = pid.takeIf { it > 0 },
+                    liveRssMb = rss,
+                    liveVszMb = ProcessMemory.readVmSizeMb(pid),
+                    expectedSizeMb = expectedSizeMb,
+                    configSummary = cfgSummary,
+                    latestLogLine = latestFilteredLine
+                )
+            )
+            delay(250L)
         }
         return false
     }
@@ -481,6 +571,10 @@ class MnnServerProcessClient(
                 BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
+                        val clean = line.replace(Regex("\u001B\\[[;\\d]*[ -/]*[@-~]"), "").trim()
+                        if (clean.isNotEmpty() && !clean.contains("/tmp/mnn_cache") && !clean.contains("affected_cpus")) {
+                            latestFilteredLine = clean.take(120)
+                        }
                         Log.i(SRV_TAG, line)
                         synchronized(logRing) {
                             if (logRing.size >= LOG_RING_CAPACITY) {

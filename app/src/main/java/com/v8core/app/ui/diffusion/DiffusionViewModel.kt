@@ -19,6 +19,7 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.InferenceEngine
 import com.v8core.app.engine.MemoryMode
 import com.v8core.app.engine.ProcessMemory
+import com.v8core.app.engine.SdCliRunUpdate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,7 @@ data class DiffusionUiState(
     val rssMb: Int = 0,
     val elapsedSeconds: Int = 0,
     val latestImagePath: String? = null,
+    val latestLogLine: String = "",
     val previewBitmap: ImageBitmap? = null,
     val historyImages: List<String> = emptyList(),
     val thumbnails: Map<String, ImageBitmap> = emptyMap(),
@@ -73,6 +75,7 @@ class DiffusionViewModel(
     private val engine: InferenceEngine,
     private val modelRepository: ModelRepository,
     private val scope: CoroutineScope,
+    private val sdUpdateFlow: StateFlow<SdCliRunUpdate?>? = null,
     private val onBusyChanged: (Boolean) -> Unit = {},
     private val onMemoryModeChanged: (Int) -> Unit = {},
     private val onSamplerChanged: (Int) -> Unit = {},
@@ -88,6 +91,41 @@ class DiffusionViewModel(
 
     init {
         refreshHistory()
+        if (sdUpdateFlow != null) {
+            scope.launch {
+                sdUpdateFlow.collect { upd ->
+                    if (upd != null) {
+                        _uiState.update { st ->
+                            st.copy(
+                                currentStep = upd.step,
+                                progress = upd.percent,
+                                secPerStep = if (upd.secPerStep > 0f) upd.secPerStep else st.secPerStep,
+                                etaSeconds = upd.etaSeconds,
+                                rssMb = if (upd.rssMb > 0) upd.rssMb else st.rssMb,
+                                latestLogLine = upd.latestLogLine,
+                                progressLabel = formatLiveStatus(
+                                    imageIndex = 1,
+                                    batch = st.batchCount,
+                                    step = upd.step,
+                                    totalSteps = upd.totalSteps,
+                                    secPerStep = if (upd.secPerStep > 0f) upd.secPerStep else st.secPerStep,
+                                    elapsedSec = st.elapsedSeconds,
+                                    etaSec = upd.etaSeconds,
+                                    rssMb = if (upd.rssMb > 0) upd.rssMb else st.rssMb
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelGeneration() {
+        engine.cancelDiffusion()
+        timerJob?.cancel()
+        _uiState.update { it.copy(isGenerating = false, statusMessage = "Generation cancelled") }
+        onBusyChanged(false)
     }
 
     fun syncWithActiveModel(model: InstalledModel?) {
@@ -110,7 +148,7 @@ class DiffusionViewModel(
         onStepsChanged(clamped)
     }
     fun updateSampler(samplerId: Int) {
-        val clamped = samplerId.coerceIn(0, 4)
+        val clamped = samplerId.coerceIn(0, 5)
         _uiState.update { it.copy(samplerId = clamped) }
         onSamplerChanged(clamped)
     }

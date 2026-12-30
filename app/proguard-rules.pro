@@ -1,8 +1,2 @@
-# Keep JNI entry points and callbacks invoked from v8core_jni.cpp
--keep class com.v8core.app.engine.NativeBridge { *; }
--keep interface com.v8core.app.engine.NativeBridge$* { *; }
--keepclassmembers class * implements com.v8core.app.engine.NativeBridge$* { *; }
--keep interface com.v8core.app.engine.TokenBytesCallback { *; }
--keep interface com.v8core.app.engine.DiffusionProgressCallback { *; }
--keepclassmembers class * implements com.v8core.app.engine.TokenBytesCallback { void onTokenBytes(byte[]); }
--keepclassmembers class * implements com.v8core.app.engine.DiffusionProgressCallback { void onProgress(int); }
+# v8core uses isolated native worker binaries (libmnn_server.so, libllama_server.so, libsd_cli.so)
+# over localhost HTTP/SSE and stdout CLI streaming — no in-process JNI reflection rules needed.

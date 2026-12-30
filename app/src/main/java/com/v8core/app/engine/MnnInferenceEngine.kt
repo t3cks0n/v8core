@@ -20,64 +20,157 @@ data class ModelProbe(
 )
 
 /**
- * Dual-engine controller:
- * - LLM runs strictly out-of-process in `libmnn_server.so` (Cortex-A53 tuned, 100% RAM reclaim on kill).
- * - Diffusion runs in-process via `NativeBridge` (`libdiffusion.so`).
- * Strict mutual exclusion is enforced on every load.
+ * Pure isolated-worker engine controller (zero in-process JNI):
+ * - MNN LLM: `libmnn_server.so` (localhost HTTP/SSE)
+ * - GGUF LLM: `libllama_server.so` (localhost HTTP/SSE)
+ * - Diffusion: `libsd_cli.so` (`stable-diffusion.cpp`, 0 MB idle RAM)
+ * Strict mutual exclusion is enforced across all 3 workers.
  */
 class MnnInferenceEngine(
     context: Context,
     private val configProvider: () -> RuntimeConfig = { RuntimeConfig() }
 ) : InferenceEngine {
-    private val serverClient = MnnServerProcessClient(context.applicationContext)
+    private val mnnClient = MnnServerProcessClient(context.applicationContext)
+    private val llamaClient = LlamaServerProcessClient(context.applicationContext)
+    private val sdClient = SdCliProcessClient(context.applicationContext)
 
     private val nativeExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "v8core-mnn").apply { isDaemon = true }
+        Thread(runnable, "v8core-engine").apply { isDaemon = true }
     }
-    private val nativeDispatcher = nativeExecutor.asCoroutineDispatcher()
+    private val engineDispatcher = nativeExecutor.asCoroutineDispatcher()
 
     private val _mode = MutableStateFlow(EngineMode.IDLE)
     override val mode: StateFlow<EngineMode> = _mode.asStateFlow()
 
-    fun lastError(): String? = serverClient.lastServerError()
+    private val _loadState = MutableStateFlow<EngineLoadState?>(null)
+    override val loadState: StateFlow<EngineLoadState?> = _loadState.asStateFlow()
 
-    fun workerPid(): Int = if (serverClient.isRunning) serverClient.currentPid else -1
+    private val _sdUpdate = MutableStateFlow<SdCliRunUpdate?>(null)
+    val sdUpdate: StateFlow<SdCliRunUpdate?> = _sdUpdate.asStateFlow()
+
+    @Volatile private var activeLlmBackend: String? = null
+    @Volatile private var activeSdModelPath: String? = null
+    @Volatile private var lastErrorMessage: String? = null
+
+    fun lastError(): String? = lastErrorMessage
+        ?: when (activeLlmBackend) {
+            "GGUF" -> llamaClient.lastServerError()
+            "MNN" -> mnnClient.lastServerError()
+            else -> sdClient.lastError() ?: llamaClient.lastServerError() ?: mnnClient.lastServerError()
+        }
+
+    fun workerPid(): Int = when {
+        llamaClient.isRunning -> llamaClient.currentPid
+        mnnClient.isRunning -> mnnClient.currentPid
+        sdClient.isRunning -> sdClient.currentPid()
+        else -> -1
+    }
 
     override suspend fun loadLlm(
         configPath: String,
         config: RuntimeConfig,
         modelSizeMb: Float,
         tmpPath: String
-    ): Boolean = withContext(nativeDispatcher) {
-        // Always unload in-process Diffusion before spawning the LLM worker.
-        if (NativeBridge.isLoaded) {
-            NativeBridge.nativeUnloadAll()
+    ): Boolean = loadLlm(
+        configPath = configPath,
+        config = config,
+        modelSizeMb = modelSizeMb,
+        tmpPath = tmpPath,
+        backendTag = if (configPath.endsWith(".gguf", ignoreCase = true)) "GGUF" else "MNN",
+        modelName = File(configPath).let { if (it.isFile) it.nameWithoutExtension else it.parentFile?.name ?: it.name }
+    )
+
+    override suspend fun loadLlm(
+        configPath: String,
+        config: RuntimeConfig,
+        modelSizeMb: Float,
+        tmpPath: String,
+        backendTag: String,
+        modelName: String
+    ): Boolean = withContext(engineDispatcher) {
+        val isGguf = backendTag.equals("GGUF", ignoreCase = true) || configPath.endsWith(".gguf", ignoreCase = true)
+        val displayName = modelName.ifBlank {
+            File(configPath).let { f ->
+                if (f.name.equals("config.json", ignoreCase = true)) f.parentFile?.name ?: "MNN" else f.nameWithoutExtension
+            }
         }
-        val ok = serverClient.load(configPath = configPath, config = config)
-        _mode.value = if (ok) EngineMode.LLM else EngineMode.IDLE
+        lastErrorMessage = null
+        _loadState.value = EngineLoadState(
+            modelName = displayName,
+            backend = if (isGguf) "llama.cpp" else "MNN",
+            phase = "Unloading previous",
+            expectedSizeMb = modelSizeMb
+        )
+
+        sdClient.cancel()
+        activeSdModelPath = null
+        mnnClient.unload()
+        llamaClient.unload()
+        activeLlmBackend = null
+
+        val ok = if (isGguf) {
+            llamaClient.load(
+                modelPath = configPath,
+                modelName = displayName,
+                expectedSizeMb = modelSizeMb,
+                config = config,
+                onLoadState = { st -> _loadState.value = st }
+            )
+        } else {
+            mnnClient.load(
+                configPath = configPath,
+                config = config,
+                expectedSizeMb = modelSizeMb,
+                onLoadState = { st -> _loadState.value = st }
+            )
+        }
+
+        _loadState.value = null
+        if (ok) {
+            activeLlmBackend = if (isGguf) "GGUF" else "MNN"
+            _mode.value = EngineMode.LLM
+        } else {
+            lastErrorMessage = if (isGguf) llamaClient.lastServerError() else mnnClient.lastServerError()
+            _mode.value = EngineMode.IDLE
+        }
         ok
     }
 
-    override suspend fun updateLlmConfig(overrideJson: String): Boolean =
-        withContext(nativeDispatcher) {
-            // Runtime config changes (threads, dyo, pin, no-think) are applied on mnn-server restart.
-            _mode.value == EngineMode.LLM
+    override fun cancelLoad() {
+        mnnClient.cancelLoad()
+        llamaClient.cancelLoad()
+        _loadState.value = null
+        if (_mode.value != EngineMode.DIFFUSION) {
+            activeLlmBackend = null
+            _mode.value = EngineMode.IDLE
         }
+    }
+
+    override suspend fun updateLlmConfig(overrideJson: String): Boolean =
+        withContext(engineDispatcher) { _mode.value == EngineMode.LLM }
 
     override suspend fun loadDiffusion(
         modelDir: String,
         modelType: Int,
         memoryMode: Int
-    ): Boolean = withContext(nativeDispatcher) {
-        // Always kill out-of-process LLM worker before loading in-process Diffusion.
-        serverClient.unload()
-        if (!NativeBridge.isLoaded) {
+    ): Boolean = withContext(engineDispatcher) {
+        // Kill any active LLM worker immediately; SD keeps 0 MB idle RAM until Generate.
+        mnnClient.unload()
+        llamaClient.unload()
+        activeLlmBackend = null
+        _loadState.value = null
+        lastErrorMessage = null
+
+        val exists = File(modelDir).exists()
+        if (!exists) {
+            lastErrorMessage = "SD model not found: $modelDir"
+            activeSdModelPath = null
             _mode.value = EngineMode.IDLE
             return@withContext false
         }
-        val ok = NativeBridge.nativeLoadDiffusion(modelDir, modelType, memoryMode)
-        _mode.value = if (ok) EngineMode.DIFFUSION else EngineMode.IDLE
-        ok
+        activeSdModelPath = modelDir
+        _mode.value = EngineMode.DIFFUSION
+        true
     }
 
     override fun generateLlm(prompt: String, maxNewTokens: Int): Flow<LlmEvent> =
@@ -88,78 +181,101 @@ class MnnInferenceEngine(
         maxNewTokens: Int,
         history: List<Pair<String, String>>
     ): Flow<LlmEvent> = callbackFlow {
-        if (_mode.value != EngineMode.LLM || !serverClient.isRunning) {
-            trySend(LlmEvent.Failed(serverClient.lastServerError() ?: "LLM engine is not loaded"))
+        val backend = activeLlmBackend
+        val ready = (backend == "GGUF" && llamaClient.isRunning) || (backend == "MNN" && mnnClient.isRunning)
+        if (_mode.value != EngineMode.LLM || !ready) {
+            trySend(LlmEvent.Failed(lastError() ?: "LLM engine is not loaded"))
             close()
             return@callbackFlow
         }
 
-        val job = launch(nativeDispatcher) {
-            val stats = serverClient.generateStream(
-                prompt = prompt,
-                history = history,
-                maxNewTokens = maxNewTokens,
-                config = configProvider(),
-                onEvent = { ev -> trySend(ev) }
-            )
+        val job = launch(engineDispatcher) {
+            val stats = if (backend == "GGUF") {
+                llamaClient.generateStream(
+                    prompt = prompt,
+                    history = history,
+                    maxNewTokens = maxNewTokens,
+                    config = configProvider(),
+                    onEvent = { ev -> trySend(ev) }
+                )
+            } else {
+                mnnClient.generateStream(
+                    prompt = prompt,
+                    history = history,
+                    maxNewTokens = maxNewTokens,
+                    config = configProvider(),
+                    onEvent = { ev -> trySend(ev) }
+                )
+            }
             trySend(LlmEvent.Completed(stats))
             close()
         }
 
         awaitClose {
             if (job.isActive) {
-                serverClient.stop()
+                if (backend == "GGUF") llamaClient.stop() else mnnClient.stop()
             }
         }
     }
 
     override fun stopLlm() {
-        serverClient.stop()
+        mnnClient.stop()
+        llamaClient.stop()
     }
 
-    override suspend fun resetLlm() = withContext(nativeDispatcher) {
-        if (_mode.value == EngineMode.LLM) {
-            serverClient.reset()
+    override suspend fun resetLlm() = withContext(engineDispatcher) {
+        if (_mode.value == EngineMode.LLM && activeLlmBackend == "MNN") {
+            mnnClient.reset()
         }
     }
 
     override suspend fun runDiffusion(
         request: DiffusionRunRequest,
         onProgress: (Int) -> Unit
-    ): Boolean = withContext(nativeDispatcher) {
-        if (!NativeBridge.isLoaded || _mode.value != EngineMode.DIFFUSION) {
+    ): Boolean = withContext(engineDispatcher) {
+        val modelPath = activeSdModelPath
+        if (modelPath.isNullOrBlank() || !File(modelPath).exists()) {
+            lastErrorMessage = "Select a Diffusion model in Models tab first"
             return@withContext false
         }
-        NativeBridge.nativeDiffusionConfigure(
-            samplerId = request.samplerId,
-            cfgScale = request.cfgScale,
-            clipSkip = request.clipSkip,
-            negativePrompt = request.negativePrompt,
-            width = request.width,
-            height = request.height
-        )
-        NativeBridge.nativeDiffusionRunEx(
-            prompt = request.prompt,
-            mode = request.mode,
-            inputImagePath = request.inputImagePath,
-            outputPath = request.outputPath,
-            width = request.width,
-            height = request.height,
-            steps = request.steps,
-            seed = request.seed,
-            useCfg = request.useCfg,
-            cfgScale = request.cfgScale,
-            callback = DiffusionProgressCallback { progress ->
-                onProgress(progress)
+        // Strictly unload LLM workers before invoking sd-cli.
+        mnnClient.unload()
+        llamaClient.unload()
+        activeLlmBackend = null
+        _mode.value = EngineMode.DIFFUSION
+        lastErrorMessage = null
+
+        val cfg = configProvider()
+        val ok = sdClient.run(
+            modelPath = modelPath,
+            request = request,
+            threads = cfg.threads,
+            memoryMode = cfg.diffusionMemoryMode,
+            onUpdate = { upd ->
+                _sdUpdate.value = upd
+                onProgress(upd.percent)
             }
         )
+        if (!ok) {
+            lastErrorMessage = sdClient.lastError()
+        }
+        _sdUpdate.value = null
+        ok
     }
 
-    override suspend fun unloadAll() = withContext(nativeDispatcher) {
-        serverClient.unload()
-        if (NativeBridge.isLoaded) {
-            NativeBridge.nativeUnloadAll()
-        }
+    override fun cancelDiffusion() {
+        sdClient.cancel()
+        _sdUpdate.value = null
+    }
+
+    override suspend fun unloadAll() = withContext(engineDispatcher) {
+        mnnClient.unload()
+        llamaClient.unload()
+        sdClient.cancel()
+        activeLlmBackend = null
+        activeSdModelPath = null
+        _loadState.value = null
+        _sdUpdate.value = null
         _mode.value = EngineMode.IDLE
     }
 

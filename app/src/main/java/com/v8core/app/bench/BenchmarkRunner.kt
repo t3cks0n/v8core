@@ -3,6 +3,7 @@ package com.v8core.app.bench
 import android.content.Context
 import android.util.Log
 import com.v8core.app.data.InstalledModel
+import com.v8core.app.engine.LlamaServerProcessClient
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.MnnServerProcessClient
 import com.v8core.app.engine.ProcessMemory
@@ -36,6 +37,7 @@ class BenchmarkRunner(
     private val onRecordSaved: (BenchmarkRecord) -> Unit = {}
 ) {
     private val worker = MnnServerProcessClient(context.applicationContext)
+    private val llamaWorker = LlamaServerProcessClient(context.applicationContext)
     private val cancelRequested = AtomicBoolean(false)
     private var activeJob: Job? = null
 
@@ -99,6 +101,7 @@ class BenchmarkRunner(
                 Log.i(TAG, "Benchmark suite DONE (${models.size} model(s))")
             } catch (_: CancellationException) {
                 worker.unload()
+                llamaWorker.unload()
                 _progress.value = _progress.value.copy(
                     phase = BenchmarkPhase.CANCELLED,
                     statusLine = "Benchmark cancelled"
@@ -106,6 +109,7 @@ class BenchmarkRunner(
                 Log.i(TAG, "Benchmark cancelled")
             } catch (t: Throwable) {
                 worker.unload()
+                llamaWorker.unload()
                 val msg = t.message ?: "Benchmark failed"
                 _lastError.value = msg
                 _progress.value = _progress.value.copy(
@@ -115,6 +119,7 @@ class BenchmarkRunner(
                 Log.e(TAG, "Benchmark error: $msg", t)
             } finally {
                 worker.unload()
+                llamaWorker.unload()
                 onBusyChanged(false)
             }
         }
@@ -123,7 +128,9 @@ class BenchmarkRunner(
     fun cancel() {
         cancelRequested.set(true)
         worker.stop()
+        llamaWorker.stop()
         worker.unload()
+        llamaWorker.unload()
         activeJob?.cancel()
         onBusyChanged(false)
         _progress.value = _progress.value.copy(
@@ -145,11 +152,12 @@ class BenchmarkRunner(
         totalModels: Int,
         repeats: Int
     ) {
+        val isGguf = model.backendTag.equals("GGUF", ignoreCase = true)
         val startLoadNs = System.nanoTime()
         val tickerJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 val elapsedSec = (System.nanoTime() - startLoadNs) / 1_000_000_000f
-                val pid = worker.currentPid
+                val pid = if (isGguf) llamaWorker.currentPid else worker.currentPid
                 _progress.value = BenchmarkProgress(
                     modelName = model.name,
                     phase = BenchmarkPhase.LOADING,
@@ -161,42 +169,53 @@ class BenchmarkRunner(
                     liveRssMb = ProcessMemory.readRssMb(pid),
                     liveVszMb = ProcessMemory.readVmSizeMb(pid),
                     targetTgTokens = config.tgTarget,
-                    statusLine = String.format(Locale.US, "LOADING · %.1fs", elapsedSec)
+                    statusLine = String.format(Locale.US, "LOADING (%s) · %.1fs", if (isGguf) "llama.cpp" else "MNN", elapsedSec)
                 )
                 delay(250L)
             }
         }
 
         val loaded = try {
-            worker.load(
-                configPath = model.configPath,
-                config = runtimeCfg,
-                kvReuseOverride = config.kvReuse
-            )
+            if (isGguf) {
+                llamaWorker.load(
+                    modelPath = model.path,
+                    modelName = model.name,
+                    expectedSizeMb = model.validation.sizeMb,
+                    config = runtimeCfg
+                )
+            } else {
+                worker.load(
+                    configPath = model.configPath,
+                    config = runtimeCfg,
+                    kvReuseOverride = config.kvReuse,
+                    expectedSizeMb = model.validation.sizeMb
+                )
+            }
         } finally {
             tickerJob.cancel()
         }
 
         if (cancelRequested.get()) throw CancellationException("Cancelled")
         if (!loaded) {
-            val err = worker.lastServerError() ?: "Failed to load ${model.name}"
+            val err = (if (isGguf) llamaWorker.lastServerError() else worker.lastServerError()) ?: "Failed to load ${model.name}"
             throw IllegalStateException(err)
         }
 
-        val loadMs = worker.lastLoadDurationMs()
+        val loadMs = if (isGguf) llamaWorker.lastLoadDurationMs() else worker.lastLoadDurationMs()
         val samples = mutableListOf<BenchmarkRunSample>()
-        var overallPeakRss = ProcessMemory.readRssMb(worker.currentPid)
-        var overallPeakVsz = ProcessMemory.readVmSizeMb(worker.currentPid)
+        fun activePid() = if (isGguf) llamaWorker.currentPid else worker.currentPid
+        var overallPeakRss = ProcessMemory.readRssMb(activePid())
+        var overallPeakVsz = ProcessMemory.readVmSizeMb(activePid())
 
         try {
             for (r in 1..repeats) {
                 if (cancelRequested.get()) throw CancellationException("Cancelled")
-                if (!config.kvReuse || r > 1) {
+                if (!isGguf && (!config.kvReuse || r > 1)) {
                     worker.reset()
                 }
 
-                val runPeakRss = AtomicInteger(ProcessMemory.readRssMb(worker.currentPid))
-                val runPeakVsz = AtomicInteger(ProcessMemory.readVmSizeMb(worker.currentPid))
+                val runPeakRss = AtomicInteger(ProcessMemory.readRssMb(activePid()))
+                val runPeakVsz = AtomicInteger(ProcessMemory.readVmSizeMb(activePid()))
 
                 _progress.value = BenchmarkProgress(
                     modelName = model.name,
@@ -213,55 +232,47 @@ class BenchmarkRunner(
                     statusLine = "RUN $r/$repeats · PREFILL"
                 )
 
-                val stats = worker.generateStream(
-                    prompt = prompt,
-                    history = emptyList(),
-                    maxNewTokens = config.tgTarget,
-                    config = runtimeCfg,
-                    onEvent = { ev ->
-                        if (ev is LlmEvent.Progress) {
-                            val pid = worker.currentPid
-                            val rss = maxOf(ev.rssMb, ProcessMemory.readRssMb(pid))
-                            val vsz = ProcessMemory.readVmSizeMb(pid)
-                            runPeakRss.accumulateAndGet(rss, ::maxOf)
-                            runPeakVsz.accumulateAndGet(vsz, ::maxOf)
-                            val phase = if (ev.generatedTokens > 0) {
-                                BenchmarkPhase.RUNNING_DECODE
-                            } else {
-                                BenchmarkPhase.RUNNING_PREFILL
-                            }
-                            val livePp = if (ev.ttftMs > 0L) {
-                                (config.ppTarget * 1000f) / ev.ttftMs.toFloat()
-                            } else {
-                                0f
-                            }
-                            _progress.value = BenchmarkProgress(
-                                modelName = model.name,
-                                phase = phase,
-                                currentRepeat = r,
-                                totalRepeats = repeats,
-                                currentModelIdx = modelIdx,
-                                totalModels = totalModels,
-                                loadMs = loadMs,
-                                livePpTps = livePp,
-                                liveTgTps = ev.decodeTokPerSec,
-                                liveRssMb = rss,
-                                liveVszMb = vsz,
-                                genTokensSoFar = ev.generatedTokens,
-                                targetTgTokens = config.tgTarget,
-                                statusLine = if (phase == BenchmarkPhase.RUNNING_DECODE) {
-                                    "RUN $r/$repeats · DECODE ${ev.generatedTokens}/${config.tgTarget}"
-                                } else {
-                                    "RUN $r/$repeats · PREFILL"
-                                }
-                            )
-                        }
-                    },
-                    onMemSample = { rss, vsz ->
+                val onEv: (LlmEvent) -> Unit = { ev ->
+                    if (ev is LlmEvent.Progress) {
+                        val pid = activePid()
+                        val rss = maxOf(ev.rssMb, ProcessMemory.readRssMb(pid))
+                        val vsz = ProcessMemory.readVmSizeMb(pid)
                         runPeakRss.accumulateAndGet(rss, ::maxOf)
                         runPeakVsz.accumulateAndGet(vsz, ::maxOf)
+                        val phase = if (ev.generatedTokens > 0) BenchmarkPhase.RUNNING_DECODE else BenchmarkPhase.RUNNING_PREFILL
+                        val livePp = if (ev.ttftMs > 0L) (config.ppTarget * 1000f) / ev.ttftMs.toFloat() else 0f
+                        _progress.value = BenchmarkProgress(
+                            modelName = model.name,
+                            phase = phase,
+                            currentRepeat = r,
+                            totalRepeats = repeats,
+                            currentModelIdx = modelIdx,
+                            totalModels = totalModels,
+                            loadMs = loadMs,
+                            livePpTps = livePp,
+                            liveTgTps = ev.decodeTokPerSec,
+                            liveRssMb = rss,
+                            liveVszMb = vsz,
+                            genTokensSoFar = ev.generatedTokens,
+                            targetTgTokens = config.tgTarget,
+                            statusLine = if (phase == BenchmarkPhase.RUNNING_DECODE) {
+                                "RUN $r/$repeats · DECODE ${ev.generatedTokens}/${config.tgTarget}"
+                            } else {
+                                "RUN $r/$repeats · PREFILL"
+                            }
+                        )
                     }
-                )
+                }
+                val onMem: (Int, Int) -> Unit = { rss, vsz ->
+                    runPeakRss.accumulateAndGet(rss, ::maxOf)
+                    runPeakVsz.accumulateAndGet(vsz, ::maxOf)
+                }
+
+                val stats = if (isGguf) {
+                    llamaWorker.generateStream(prompt, emptyList(), config.tgTarget, runtimeCfg, onEv, onMem)
+                } else {
+                    worker.generateStream(prompt, emptyList(), config.tgTarget, runtimeCfg, onEv, onMem)
+                }
 
                 if (cancelRequested.get()) throw CancellationException("Cancelled")
                 if (stats.stopReason == StopReason.ERROR && stats.generatedTokens == 0) {
@@ -287,6 +298,7 @@ class BenchmarkRunner(
             }
         } finally {
             worker.unload()
+            llamaWorker.unload()
         }
 
         val avgPp = samples.map { it.ppTps }.average().toFloat()

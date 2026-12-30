@@ -26,8 +26,9 @@ import java.io.File
 
 enum class ModelFilter(val label: String) {
     ALL("All"),
-    LLM("LLM"),
-    DIFFUSION("Diffusion")
+    MNN("MNN"),
+    GGUF("GGUF"),
+    SD("SD")
 }
 
 enum class ModelsPane(val label: String) {
@@ -65,8 +66,9 @@ data class ModelsUiState(
     val filteredModels: List<InstalledModel>
         get() = when (filter) {
             ModelFilter.ALL -> models
-            ModelFilter.LLM -> models.filter { it.kind == ModelKind.LLM }
-            ModelFilter.DIFFUSION -> models.filter { it.kind == ModelKind.DIFFUSION }
+            ModelFilter.MNN -> models.filter { it.kind == ModelKind.LLM && it.backendTag.equals("MNN", ignoreCase = true) }
+            ModelFilter.GGUF -> models.filter { it.kind == ModelKind.LLM && it.backendTag.equals("GGUF", ignoreCase = true) }
+            ModelFilter.SD -> models.filter { it.kind == ModelKind.DIFFUSION }
         }
 }
 
@@ -191,20 +193,20 @@ class ModelsViewModel(
     }
 
     fun loadModel(model: InstalledModel, onLoaded: (ModelKind) -> Unit = {}) {
-        if (model.backendTag == "GGUF") {
-            _uiState.update { it.copy(statusMessage = "sd.cpp / llama.cpp backend pending") }
-            return
-        }
         if (!model.validation.isValid) {
             _uiState.update { it.copy(statusMessage = "Cannot load: ${model.validation.summary}") }
             return
         }
         scope.launch {
-            _uiState.update { it.copy(statusMessage = "Loading ${model.name}...") }
+            _uiState.update { it.copy(statusMessage = null) }
             val ok = app.loadModel(model)
             _uiState.update {
                 it.copy(
-                    statusMessage = if (ok) "Loaded ${model.name}" else "Failed to load ${model.name}"
+                    statusMessage = if (ok) {
+                        if (model.kind == ModelKind.DIFFUSION) "Selected ${model.name}" else "Loaded ${model.name}"
+                    } else {
+                        app.engine.lastError() ?: "Failed to load ${model.name}"
+                    }
                 )
             }
             if (ok) onLoaded(model.kind)

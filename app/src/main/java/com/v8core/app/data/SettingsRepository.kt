@@ -40,7 +40,7 @@ class SettingsRepository(private val context: Context) {
             debugServerEnabled = prefs[KEY_DEBUG_SERVER_ENABLED] ?: true,
             diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: MemoryMode.LOW_RAM).coerceIn(0, 2),
             diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 4).coerceIn(1, 20),
-            diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 4),
+            diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 5),
             diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2)
         )
     }
@@ -81,7 +81,7 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_DEBUG_SERVER_ENABLED] = config.debugServerEnabled
             prefs[KEY_DIFF_MEMORY_MODE] = config.diffusionMemoryMode.coerceIn(0, 2)
             prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 20)
-            prefs[KEY_DIFF_SAMPLER] = config.diffusionSampler.coerceIn(0, 4)
+            prefs[KEY_DIFF_SAMPLER] = config.diffusionSampler.coerceIn(0, 5)
             prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
         }
     }

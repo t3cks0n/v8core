@@ -1,6 +1,8 @@
 package com.v8core.app.engine
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -8,6 +10,15 @@ import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+data class SdPreviewUpdate(
+    val bitmap: Bitmap,
+    val step: Int,
+    val bytes: Long,
+    val mode: SdPreviewMode
+)
 
 data class SdCliRunUpdate(
     val step: Int,
@@ -33,10 +44,15 @@ class SdCliProcessClient(
     @Volatile private var lastError: String? = null
     @Volatile private var lastSamplingSec: Float = 0f
     @Volatile private var lastVaeDecodeSec: Float = 0f
+    private val lastPreviewCount = AtomicInteger(0)
+    private val lastPreviewBytes = AtomicLong(0L)
+    private val previewLock = Any()
     private val cancelRequested = AtomicBoolean(false)
 
     fun lastSamplingSeconds(): Float = lastSamplingSec
     fun lastVaeDecodeSeconds(): Float = lastVaeDecodeSec
+    fun lastPreviewCount(): Int = lastPreviewCount.get()
+    fun lastPreviewBytes(): Long = lastPreviewBytes.get()
 
     val isRunning: Boolean
         get() = activeProcess?.isAlive == true
@@ -51,6 +67,7 @@ class SdCliProcessClient(
         threads: Int,
         memoryMode: Int,
         pinBigCores: Boolean = true,
+        onPreview: ((SdPreviewUpdate) -> Unit)? = null,
         onUpdate: (SdCliRunUpdate) -> Unit
     ): Boolean {
         cancel()
@@ -58,6 +75,8 @@ class SdCliProcessClient(
         lastError = null
         lastSamplingSec = 0f
         lastVaeDecodeSec = 0f
+        lastPreviewCount.set(0)
+        lastPreviewBytes.set(0L)
 
         val bin = File(context.applicationInfo.nativeLibraryDir, SD_LIB_NAME)
         if (!bin.exists()) {
@@ -69,6 +88,20 @@ class SdCliProcessClient(
         val outFile = File(request.outputPath)
         outFile.parentFile?.mkdirs()
 
+        val previewFile = request.previewPath?.takeIf {
+            it.isNotBlank() && request.previewMode != SdPreviewMode.OFF
+        }?.let { path ->
+            File(path).also { f ->
+                f.parentFile?.mkdirs()
+                if (f.exists()) runCatching { f.delete() }
+            }
+        }
+        val effectivePreviewMode = if (request.previewMode == SdPreviewMode.TAE && request.taesdPath.isNullOrBlank()) {
+            SdPreviewMode.PROJ
+        } else {
+            request.previewMode
+        }
+
         val rawArgv = SdCliProgressParser.buildArgv(
             binaryPath = bin.absolutePath,
             modelPath = modelPath,
@@ -77,11 +110,12 @@ class SdCliProcessClient(
             memoryMode = memoryMode,
             supportsBatchedCfgOff = true
         )
-        val argv = CpuAffinityHelper.wrap(rawArgv, pinBigCores)
-        Log.i(TAG, "Starting sd-cli: ${argv.joinToString(" ")}")
+        val wrappedArgv = CpuAffinityHelper.wrap(rawArgv, pinBigCores)
+        val usedTaskset = wrappedArgv !== rawArgv && wrappedArgv.size > rawArgv.size
+        Log.i(TAG, "Starting sd-cli: ${wrappedArgv.joinToString(" ")}")
 
         val proc = try {
-            ProcessBuilder(argv)
+            ProcessBuilder(wrappedArgv)
                 .redirectErrorStream(true)
                 .start()
         } catch (t: Throwable) {
@@ -99,11 +133,34 @@ class SdCliProcessClient(
         var lastEta = 0
         var samplingDoneNs = 0L
         var vaeStartNs = 0L
+        var lastPreviewMtime = 0L
         var latestLine = "Spawning $SD_LIB_NAME (PID ${if (activePid > 0) activePid else "?"})"
+
+        fun maybeReadPreview() = synchronized(previewLock) {
+            val pf = previewFile ?: return@synchronized
+            if (!pf.exists()) return@synchronized
+            val len = pf.length()
+            val mtime = pf.lastModified()
+            if (len <= 100L || mtime == lastPreviewMtime) return@synchronized
+            val decoded = decodePreviewSafe(pf) ?: return@synchronized
+            lastPreviewMtime = mtime
+            val count = lastPreviewCount.incrementAndGet()
+            lastPreviewBytes.set(len)
+            Log.i(TAG, "preview #$count step=$lastStep bytes=$len mode=${effectivePreviewMode.cliArg}")
+            onPreview?.invoke(
+                SdPreviewUpdate(
+                    bitmap = decoded,
+                    step = lastStep.coerceAtLeast(1),
+                    bytes = len,
+                    mode = effectivePreviewMode
+                )
+            )
+        }
 
         val memPoller = Thread({
             while (proc.isAlive && !cancelRequested.get()) {
                 val rss = ProcessMemory.readRssMb(activePid)
+                maybeReadPreview()
                 onUpdate(
                     SdCliRunUpdate(
                         step = lastStep,
@@ -162,6 +219,7 @@ class SdCliProcessClient(
                                         lastPct = p.percent
                                         if (p.secPerStep > 0f) lastSps = p.secPerStep
                                         lastEta = p.etaSeconds
+                                        maybeReadPreview()
                                     }
                                     onUpdate(
                                         SdCliRunUpdate(
@@ -192,6 +250,21 @@ class SdCliProcessClient(
             val ok = !cancelRequested.get() && exitCode == 0 && outFile.exists() && outFile.length() > 0L
             if (!ok && !cancelRequested.get()) {
                 val tail = synchronized(logRing) { logRing.takeLast(8).joinToString(" | ") }
+                if (usedTaskset && tail.contains("taskset:", ignoreCase = true)) {
+                    Log.w(TAG, "taskset failed on cpuset; retrying sd-cli without taskset")
+                    memPoller.interrupt()
+                    activeProcess = null
+                    activePid = -1
+                    return run(
+                        modelPath = modelPath,
+                        request = request,
+                        threads = threads,
+                        memoryMode = memoryMode,
+                        pinBigCores = false,
+                        onPreview = onPreview,
+                        onUpdate = onUpdate
+                    )
+                }
                 lastError = "sd-cli exit=$exitCode${if (tail.isNotBlank()) ": $tail" else ""}"
                 Log.e(TAG, lastError!!)
             } else if (ok) {
@@ -206,9 +279,29 @@ class SdCliProcessClient(
             return false
         } finally {
             memPoller.interrupt()
+            maybeReadPreview()
+            previewFile?.let { pf -> runCatching { if (pf.exists()) pf.delete() } }
             activeProcess = null
             activePid = -1
         }
+    }
+
+    private fun decodePreviewSafe(file: File): Bitmap? {
+        repeat(2) { attempt ->
+            val bmp = runCatching {
+                val bytes = file.readBytes()
+                if (bytes.size <= 100) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+            if (bmp != null) return bmp
+            if (attempt == 0) {
+                try {
+                    Thread.sleep(120L)
+                } catch (_: InterruptedException) {
+                    return null
+                }
+            }
+        }
+        return null
     }
 
     fun cancel() {

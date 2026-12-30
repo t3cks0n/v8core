@@ -144,6 +144,9 @@ class V8CoreApplication : Application() {
         return taesdManager.resolveTaesdPath(extras)
     }
 
+    fun liveSdPreviewFile(): File =
+        File(cacheDir, "sd_out/live_preview.png").also { it.parentFile?.mkdirs() }
+
     fun requestNavigateTab(tabIndex: Int) {
         _navRequests.tryEmit(tabIndex)
     }
@@ -192,7 +195,8 @@ class V8CoreApplication : Application() {
                         modelSizeMb = model.validation.sizeMb,
                         tmpPath = "",
                         backendTag = model.backendTag,
-                        modelName = model.name
+                        modelName = model.name,
+                        pairedMmprojPath = if (isGguf) model.pairedMmprojPath else null
                     )
                 }
                 ModelKind.DIFFUSION -> engine.loadDiffusion(

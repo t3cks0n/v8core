@@ -56,6 +56,8 @@ import com.v8core.app.data.ModelKind
 import com.v8core.app.engine.EngineLoadState
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.util.ChatImageEncoder
+import java.io.File
 import com.v8core.app.ui.bench.BenchScreen
 import com.v8core.app.ui.bench.BenchViewModel
 import com.v8core.app.ui.chat.ChatScreen
@@ -94,6 +96,7 @@ fun V8CoreApp(app: V8CoreApplication) {
     val isBusy by app.isBusy.collectAsState()
     val isLoadingModel by app.isLoadingModel.collectAsState()
     val loadState by app.engine.loadState.collectAsState()
+    val supportsVision by app.engine.supportsVision.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = app.latestConfig)
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -106,7 +109,9 @@ fun V8CoreApp(app: V8CoreApplication) {
             chatStore = app.chatRepository,
             scope = app.appScope,
             configProvider = { app.latestConfig },
-            onBusyChanged = { busy -> app.setBusy(busy) }
+            onBusyChanged = { busy -> app.setBusy(busy) },
+            encodeImageUri = { uri -> ChatImageEncoder.encodeFromUri(app, uri) },
+            decodeImageThumb = { path -> ChatImageEncoder.decodeThumbnail(path) }
         )
     }
 
@@ -116,11 +121,19 @@ fun V8CoreApp(app: V8CoreApplication) {
             modelRepository = app.modelRepository,
             scope = app.appScope,
             sdUpdateFlow = app.engine.sdUpdate,
+            sdPreviewFlow = app.engine.sdPreview,
+            previewCacheDir = File(app.cacheDir, "sd_out"),
+            initialPreviewMode = app.latestConfig.sdPreviewMode,
             taesdManager = app.taesdManager,
             taesdPathProvider = { app.resolveTaesdPath() },
             onUseTaesdChanged = { enabled ->
                 app.appScope.launch {
                     app.settingsRepository.save(app.latestConfig.copy(sdUseTaesd = enabled))
+                }
+            },
+            onPreviewModeChanged = { mode ->
+                app.appScope.launch {
+                    app.settingsRepository.save(app.latestConfig.copy(sdPreviewMode = mode))
                 }
             },
             onBusyChanged = { busy -> app.setBusy(busy) },
@@ -239,6 +252,7 @@ fun V8CoreApp(app: V8CoreApplication) {
                         activeLlmName = activeModel?.takeIf { it.kind == ModelKind.LLM }?.name,
                         isLoadingModel = isLoadingModel,
                         loadState = loadState,
+                        supportsVision = supportsVision,
                         thinkingEnabled = config.enableThinking,
                         verboseTelemetry = config.verboseTelemetry,
                         onToggleThinking = toggleThinking,

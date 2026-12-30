@@ -20,6 +20,8 @@ import com.v8core.app.engine.InferenceEngine
 import com.v8core.app.engine.MemoryMode
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.SdCliRunUpdate
+import com.v8core.app.engine.SdPreviewMode
+import com.v8core.app.engine.SdPreviewUpdate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +66,9 @@ data class DiffusionUiState(
     val rssMb: Int = 0,
     val elapsedSeconds: Int = 0,
     val useTaesd: Boolean = true,
+    val previewMode: SdPreviewMode = SdPreviewMode.PROJ,
+    val isShowingPreview: Boolean = false,
+    val previewCount: Int = 0,
     val taesdInstalled: Boolean = false,
     val taesdDownloading: Boolean = false,
     val taesdProgress: Float = 0f,
@@ -80,16 +85,20 @@ class DiffusionViewModel(
     private val modelRepository: ModelRepository,
     private val scope: CoroutineScope,
     private val sdUpdateFlow: StateFlow<SdCliRunUpdate?>? = null,
+    private val sdPreviewFlow: StateFlow<SdPreviewUpdate?>? = null,
+    private val previewCacheDir: File? = null,
+    private val initialPreviewMode: SdPreviewMode = SdPreviewMode.PROJ,
     private val taesdManager: com.v8core.app.engine.TaesdManager? = null,
     private val taesdPathProvider: () -> String? = { null },
     private val onUseTaesdChanged: (Boolean) -> Unit = {},
+    private val onPreviewModeChanged: (SdPreviewMode) -> Unit = {},
     private val onBusyChanged: (Boolean) -> Unit = {},
     private val onMemoryModeChanged: (Int) -> Unit = {},
     private val onSamplerChanged: (Int) -> Unit = {},
     private val onStepsChanged: (Int) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
-    private val _uiState = MutableStateFlow(DiffusionUiState())
+    private val _uiState = MutableStateFlow(DiffusionUiState(previewMode = initialPreviewMode))
     val uiState: StateFlow<DiffusionUiState> = _uiState.asStateFlow()
 
     private val previewCache = LruCache<String, ImageBitmap>(2)
@@ -99,6 +108,23 @@ class DiffusionViewModel(
     init {
         refreshHistory()
         refreshTaesdStatus()
+        if (sdPreviewFlow != null) {
+            scope.launch {
+                sdPreviewFlow.collect { prev ->
+                    if (prev != null) {
+                        val img = prev.bitmap.asImageBitmap()
+                        _uiState.update { st ->
+                            st.copy(
+                                previewBitmap = img,
+                                isShowingPreview = true,
+                                previewCount = st.previewCount + 1,
+                                currentStep = maxOf(st.currentStep, prev.step)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (sdUpdateFlow != null) {
             scope.launch {
                 sdUpdateFlow.collect { upd ->
@@ -139,6 +165,16 @@ class DiffusionViewModel(
         onUseTaesdChanged(enabled)
     }
 
+    fun updatePreviewMode(mode: SdPreviewMode) {
+        val effective = if (mode == SdPreviewMode.TAE && !_uiState.value.taesdInstalled) {
+            SdPreviewMode.PROJ
+        } else {
+            mode
+        }
+        _uiState.update { it.copy(previewMode = effective) }
+        onPreviewModeChanged(effective)
+    }
+
     fun downloadTaesd() {
         val mgr = taesdManager ?: return
         if (_uiState.value.taesdDownloading) return
@@ -174,7 +210,7 @@ class DiffusionViewModel(
     fun cancelGeneration() {
         engine.cancelDiffusion()
         timerJob?.cancel()
-        _uiState.update { it.copy(isGenerating = false, statusMessage = "Generation cancelled") }
+        _uiState.update { it.copy(isGenerating = false, isShowingPreview = false, statusMessage = "Generation cancelled") }
         onBusyChanged(false)
     }
 
@@ -321,6 +357,8 @@ class DiffusionViewModel(
         _uiState.update {
             it.copy(
                 isGenerating = true,
+                isShowingPreview = false,
+                previewCount = 0,
                 progress = 0,
                 currentStep = 0,
                 secPerStep = 0f,
@@ -370,6 +408,17 @@ class DiffusionViewModel(
                     var lastStepCount = 0
 
                     val resolvedTaesd = if (snapshot.useTaesd) taesdPathProvider() else null
+                    val effectivePreview = if (snapshot.previewMode == SdPreviewMode.TAE && resolvedTaesd == null) {
+                        SdPreviewMode.PROJ
+                    } else {
+                        snapshot.previewMode
+                    }
+                    val previewPath = if (effectivePreview != SdPreviewMode.OFF && previewCacheDir != null) {
+                        previewCacheDir.mkdirs()
+                        File(previewCacheDir, "live_preview.png").absolutePath
+                    } else {
+                        null
+                    }
                     val request = DiffusionRunRequest(
                         prompt = prompt,
                         mode = snapshot.mode,
@@ -386,7 +435,9 @@ class DiffusionViewModel(
                         batchCount = batch,
                         outputFormat = snapshot.outputFormat,
                         samplerId = snapshot.samplerId,
-                        taesdPath = resolvedTaesd
+                        taesdPath = resolvedTaesd,
+                        previewMode = effectivePreview,
+                        previewPath = previewPath
                     )
 
                     val ok = engine.runDiffusion(request) { pct ->
@@ -443,6 +494,7 @@ class DiffusionViewModel(
                             state.copy(
                                 latestImagePath = path,
                                 previewBitmap = preview ?: state.previewBitmap,
+                                isShowingPreview = false,
                                 historyImages = listOf(path) + state.historyImages.filterNot { p -> p == path },
                                 thumbnails = if (thumb != null) state.thumbnails + (path to thumb) else state.thumbnails,
                                 progress = 100,
@@ -466,7 +518,7 @@ class DiffusionViewModel(
                 }
             } finally {
                 timerJob?.cancel()
-                _uiState.update { it.copy(isGenerating = false) }
+                _uiState.update { it.copy(isGenerating = false, isShowingPreview = false) }
                 onBusyChanged(false)
             }
         }

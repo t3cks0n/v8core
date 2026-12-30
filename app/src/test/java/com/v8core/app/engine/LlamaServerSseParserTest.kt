@@ -1,6 +1,8 @@
 package com.v8core.app.engine
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -27,5 +29,51 @@ class LlamaServerSseParserTest {
         assertNotNull(c.timings)
         assertEquals(22.4f, c.timings!!.promptPerSecond, 0.01f)
         assertEquals(4.1f, c.timings!!.predictedPerSecond, 0.01f)
+    }
+
+    @Test
+    fun buildsPlainTextAndMultimodalVisionPayloads() {
+        val cfg = RuntimeConfig(systemPrompt = "Be concise.")
+        val plainBody = JSONObject(
+            LlamaServerProcessClient.buildChatRequestBody(
+                modelName = "lfm3",
+                prompt = "Hello",
+                history = listOf("user" to "Hi", "assistant" to "Hey"),
+                maxNewTokens = 128,
+                config = cfg,
+                imageBase64Jpeg = null
+            )
+        )
+        val plainMsgs = plainBody.getJSONArray("messages")
+        assertEquals(4, plainMsgs.length())
+        assertEquals("Hello", plainMsgs.getJSONObject(3).getString("content"))
+
+        val visionBody = JSONObject(
+            LlamaServerProcessClient.buildChatRequestBody(
+                modelName = "lfm3",
+                prompt = "What is this?",
+                history = listOf("user" to "Prev"),
+                maxNewTokens = 64,
+                config = cfg,
+                imageBase64Jpeg = "QUJDREVGRw=="
+            )
+        )
+        val visionMsgs = visionBody.getJSONArray("messages")
+        assertEquals("Prev", visionMsgs.getJSONObject(1).getString("content"))
+        val contentArr = visionMsgs.getJSONObject(2).getJSONArray("content")
+        assertEquals(2, contentArr.length())
+        assertEquals("image_url", contentArr.getJSONObject(0).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,QUJDREVGRw==",
+            contentArr.getJSONObject(0).getJSONObject("image_url").getString("url")
+        )
+        assertEquals("text", contentArr.getJSONObject(1).getString("type"))
+        assertEquals("What is this?", contentArr.getJSONObject(1).getString("text"))
+
+        val argvNoMm = LlamaServerProcessClient.buildArgv("/bin/llama", "/m.gguf", 8080, cfg, null)
+        assertFalse(argvNoMm.contains("--mmproj"))
+        val argvMm = LlamaServerProcessClient.buildArgv("/bin/llama", "/m.gguf", 8080, cfg, "/mmproj.gguf")
+        assertTrue(argvMm.contains("--mmproj"))
+        assertTrue(argvMm.contains("/mmproj.gguf"))
     }
 }

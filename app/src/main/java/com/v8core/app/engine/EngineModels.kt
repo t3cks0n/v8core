@@ -8,6 +8,20 @@ enum class MmapMode(val label: String) {
     ON("ON")
 }
 
+enum class SdPreviewMode(val label: String, val cliArg: String) {
+    OFF("Off", "none"),
+    PROJ("Proj", "proj"),
+    TAE("TAE", "tae");
+
+    companion object {
+        fun fromCliArg(raw: String?): SdPreviewMode = when (raw?.trim()?.lowercase(Locale.US)) {
+            "off", "none" -> OFF
+            "tae", "taesd" -> TAE
+            else -> PROJ
+        }
+    }
+}
+
 object MemoryMode {
     const val LOW_RAM = 0
     const val BALANCED = 2
@@ -113,7 +127,9 @@ data class DiffusionRunRequest(
     val batchCount: Int = 1,
     val outputFormat: String = "PNG",
     val samplerId: Int = DiffusionSampler.LCM,
-    val taesdPath: String? = null
+    val taesdPath: String? = null,
+    val previewMode: SdPreviewMode = SdPreviewMode.PROJ,
+    val previewPath: String? = null
 )
 
 data class RuntimeConfig(
@@ -134,7 +150,8 @@ data class RuntimeConfig(
     val diffusionSteps: Int = 4,
     val diffusionSampler: Int = DiffusionSampler.LCM,
     val diffusionModelType: Int = DiffusionModelTypes.SD_1_5,
-    val sdUseTaesd: Boolean = true
+    val sdUseTaesd: Boolean = true,
+    val sdPreviewMode: SdPreviewMode = SdPreviewMode.PROJ
 ) {
     fun resolveUseMmap(modelSizeMb: Float): Boolean = when (mmapMode) {
         MmapMode.AUTO -> modelSizeMb >= AUTO_MMAP_THRESHOLD_MB

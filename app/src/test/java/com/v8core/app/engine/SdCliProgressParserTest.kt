@@ -64,5 +64,45 @@ class SdCliProgressParserTest {
         assertTrue(withTaesd.contains("/data/user/0/com.v8core.app/files/sd_aux/taesd_decoder.safetensors"))
         assertFalse(withTaesd.contains("--vae-tiling"))
         assertFalse(withTaesd.contains("--taesd-preview-only"))
+
+        val prevProj = SdCliProgressParser.buildArgv(
+            "/bin/sd", "/m.gguf",
+            req.copy(previewMode = SdPreviewMode.PROJ, previewPath = "/cache/live_preview.png"),
+            threads = 4,
+            memoryMode = MemoryMode.LOW_RAM
+        )
+        assertTrue(prevProj.contains("--preview"))
+        assertTrue(prevProj.contains("proj"))
+        assertTrue(prevProj.contains("--preview-path"))
+        assertTrue(prevProj.contains("/cache/live_preview.png"))
+        assertTrue(prevProj.contains("--preview-interval"))
+        assertTrue(prevProj.contains("1"))
+
+        val prevOff = SdCliProgressParser.buildArgv(
+            "/bin/sd", "/m.gguf",
+            req.copy(previewMode = SdPreviewMode.OFF, previewPath = "/cache/live_preview.png"),
+            threads = 4,
+            memoryMode = MemoryMode.LOW_RAM
+        )
+        assertFalse(prevOff.contains("--preview"))
+        assertFalse(prevOff.contains("--preview-path"))
+
+        val prevTaeNoFile = SdCliProgressParser.buildArgv(
+            "/bin/sd", "/m.gguf",
+            req.copy(previewMode = SdPreviewMode.TAE, previewPath = "/cache/live_preview.png", taesdPath = null),
+            threads = 4,
+            memoryMode = MemoryMode.LOW_RAM
+        )
+        val prevIdx = prevTaeNoFile.indexOf("--preview")
+        assertTrue(prevIdx >= 0)
+        assertEquals("proj", prevTaeNoFile[prevIdx + 1])
+
+        val prevTaeWithFile = SdCliProgressParser.buildArgv(
+            "/bin/sd", "/m.gguf",
+            req.copy(previewMode = SdPreviewMode.TAE, previewPath = "/cache/live_preview.png", taesdPath = "/taesd.safetensors"),
+            threads = 4,
+            memoryMode = MemoryMode.LOW_RAM
+        )
+        assertEquals("tae", prevTaeWithFile[prevTaeWithFile.indexOf("--preview") + 1])
     }
 }

@@ -15,6 +15,7 @@ import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.MemoryMode
 import com.v8core.app.engine.MmapMode
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.engine.SdPreviewMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -42,7 +43,8 @@ class SettingsRepository(private val context: Context) {
             diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 4).coerceIn(1, 20),
             diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 5),
             diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2),
-            sdUseTaesd = prefs[KEY_SD_USE_TAESD] ?: true
+            sdUseTaesd = prefs[KEY_SD_USE_TAESD] ?: true,
+            sdPreviewMode = SdPreviewMode.entries.firstOrNull { it.name == (prefs[KEY_SD_PREVIEW_MODE] ?: SdPreviewMode.PROJ.name) } ?: SdPreviewMode.PROJ
         )
     }
 
@@ -85,6 +87,7 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_DIFF_SAMPLER] = config.diffusionSampler.coerceIn(0, 5)
             prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
             prefs[KEY_SD_USE_TAESD] = config.sdUseTaesd
+            prefs[KEY_SD_PREVIEW_MODE] = config.sdPreviewMode.name
         }
     }
 
@@ -123,6 +126,7 @@ class SettingsRepository(private val context: Context) {
         val KEY_DIFF_SAMPLER = intPreferencesKey("diffusion_sampler")
         val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
         val KEY_SD_USE_TAESD = booleanPreferencesKey("sd_use_taesd")
+        val KEY_SD_PREVIEW_MODE = stringPreferencesKey("sd_preview_mode")
         val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
         val KEY_HF_TOKEN = stringPreferencesKey("hf_token")
         val KEY_HF_ENDPOINT = stringPreferencesKey("hf_endpoint")

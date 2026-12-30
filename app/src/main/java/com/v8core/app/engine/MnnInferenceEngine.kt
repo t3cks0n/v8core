@@ -45,8 +45,14 @@ class MnnInferenceEngine(
     private val _loadState = MutableStateFlow<EngineLoadState?>(null)
     override val loadState: StateFlow<EngineLoadState?> = _loadState.asStateFlow()
 
+    private val _supportsVision = MutableStateFlow(false)
+    override val supportsVision: StateFlow<Boolean> = _supportsVision.asStateFlow()
+
     private val _sdUpdate = MutableStateFlow<SdCliRunUpdate?>(null)
     val sdUpdate: StateFlow<SdCliRunUpdate?> = _sdUpdate.asStateFlow()
+
+    private val _sdPreview = MutableStateFlow<SdPreviewUpdate?>(null)
+    val sdPreview: StateFlow<SdPreviewUpdate?> = _sdPreview.asStateFlow()
 
     @Volatile private var activeLlmBackend: String? = null
     @Volatile private var activeSdModelPath: String? = null
@@ -61,6 +67,8 @@ class MnnInferenceEngine(
 
     fun lastSdSamplingSec(): Float = sdClient.lastSamplingSeconds()
     fun lastSdVaeDecodeSec(): Float = sdClient.lastVaeDecodeSeconds()
+    fun lastSdPreviewCount(): Int = sdClient.lastPreviewCount()
+    fun lastSdPreviewBytes(): Long = sdClient.lastPreviewBytes()
 
     fun workerPid(): Int = when {
         llamaClient.isRunning -> llamaClient.currentPid
@@ -89,7 +97,8 @@ class MnnInferenceEngine(
         modelSizeMb: Float,
         tmpPath: String,
         backendTag: String,
-        modelName: String
+        modelName: String,
+        pairedMmprojPath: String?
     ): Boolean = withContext(engineDispatcher) {
         val isGguf = backendTag.equals("GGUF", ignoreCase = true) || configPath.endsWith(".gguf", ignoreCase = true)
         val displayName = modelName.ifBlank {
@@ -98,6 +107,7 @@ class MnnInferenceEngine(
             }
         }
         lastErrorMessage = null
+        _supportsVision.value = false
         _loadState.value = EngineLoadState(
             modelName = displayName,
             backend = if (isGguf) "llama.cpp" else "MNN",
@@ -117,6 +127,7 @@ class MnnInferenceEngine(
                 modelName = displayName,
                 expectedSizeMb = modelSizeMb,
                 config = config,
+                pairedMmprojPath = pairedMmprojPath,
                 onLoadState = { st -> _loadState.value = st }
             )
         } else {
@@ -131,9 +142,11 @@ class MnnInferenceEngine(
         _loadState.value = null
         if (ok) {
             activeLlmBackend = if (isGguf) "GGUF" else "MNN"
+            _supportsVision.value = isGguf && llamaClient.supportsVision
             _mode.value = EngineMode.LLM
         } else {
             lastErrorMessage = if (isGguf) llamaClient.lastServerError() else mnnClient.lastServerError()
+            _supportsVision.value = false
             _mode.value = EngineMode.IDLE
         }
         ok
@@ -143,6 +156,7 @@ class MnnInferenceEngine(
         mnnClient.cancelLoad()
         llamaClient.cancelLoad()
         _loadState.value = null
+        _supportsVision.value = false
         if (_mode.value != EngineMode.DIFFUSION) {
             activeLlmBackend = null
             _mode.value = EngineMode.IDLE
@@ -161,6 +175,7 @@ class MnnInferenceEngine(
         mnnClient.unload()
         llamaClient.unload()
         activeLlmBackend = null
+        _supportsVision.value = false
         _loadState.value = null
         lastErrorMessage = null
 
@@ -182,7 +197,8 @@ class MnnInferenceEngine(
     override fun generateLlm(
         prompt: String,
         maxNewTokens: Int,
-        history: List<Pair<String, String>>
+        history: List<Pair<String, String>>,
+        imageBase64Jpeg: String?
     ): Flow<LlmEvent> = callbackFlow {
         val backend = activeLlmBackend
         val ready = (backend == "GGUF" && llamaClient.isRunning) || (backend == "MNN" && mnnClient.isRunning)
@@ -199,6 +215,7 @@ class MnnInferenceEngine(
                     history = history,
                     maxNewTokens = maxNewTokens,
                     config = configProvider(),
+                    imageBase64Jpeg = imageBase64Jpeg,
                     onEvent = { ev -> trySend(ev) }
                 )
             } else {
@@ -245,8 +262,10 @@ class MnnInferenceEngine(
         mnnClient.unload()
         llamaClient.unload()
         activeLlmBackend = null
+        _supportsVision.value = false
         _mode.value = EngineMode.DIFFUSION
         lastErrorMessage = null
+        _sdPreview.value = null
 
         val cfg = configProvider()
         val ok = sdClient.run(
@@ -255,6 +274,7 @@ class MnnInferenceEngine(
             threads = cfg.threads,
             memoryMode = cfg.diffusionMemoryMode,
             pinBigCores = cfg.pinBigCores,
+            onPreview = { prev -> _sdPreview.value = prev },
             onUpdate = { upd ->
                 _sdUpdate.value = upd
                 onProgress(upd.percent)
@@ -264,12 +284,14 @@ class MnnInferenceEngine(
             lastErrorMessage = sdClient.lastError()
         }
         _sdUpdate.value = null
+        _sdPreview.value = null
         ok
     }
 
     override fun cancelDiffusion() {
         sdClient.cancel()
         _sdUpdate.value = null
+        _sdPreview.value = null
     }
 
     override suspend fun unloadAll() = withContext(engineDispatcher) {
@@ -278,8 +300,10 @@ class MnnInferenceEngine(
         sdClient.cancel()
         activeLlmBackend = null
         activeSdModelPath = null
+        _supportsVision.value = false
         _loadState.value = null
         _sdUpdate.value = null
+        _sdPreview.value = null
         _mode.value = EngineMode.IDLE
     }
 

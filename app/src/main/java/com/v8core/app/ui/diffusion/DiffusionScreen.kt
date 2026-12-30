@@ -75,6 +75,7 @@ import com.v8core.app.engine.DiffusionModelTypes
 import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MemoryMode
+import com.v8core.app.engine.SdPreviewMode
 import com.v8core.app.ui.components.PrecisionSlider
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
@@ -233,9 +234,10 @@ fun DiffusionScreen(
                 }
             }
 
-            // Minimalist OCD-free Canvas / Preview
+            // Minimalist OCD-free Canvas / Live Preview
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (previewBitmap == null || (state.isGenerating && state.progress < 100)) {
+                val showLivePreview = state.isGenerating && state.isShowingPreview && previewBitmap != null
+                if (previewBitmap == null || (state.isGenerating && !state.isShowingPreview && state.progress < 100)) {
                     DiffusionCanvasPlaceholder(
                         resolutionLabel = resLabel,
                         samplerLabel = samplerLabel,
@@ -255,36 +257,62 @@ fun DiffusionScreen(
                             .border(0.5.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Image(
-                            bitmap = previewBitmap,
-                            contentDescription = "Generated preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Surface(
-                            onClick = { viewModel.saveLatestToGallery(context) },
-                            shape = CircleShape,
-                            color = ObsidianBg.copy(alpha = 0.8f),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .size(32.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Rounded.Download,
-                                    contentDescription = "Save to gallery",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(16.dp)
+                        androidx.compose.animation.Crossfade(
+                            targetState = previewBitmap,
+                            label = "sdLivePreview"
+                        ) { bmp ->
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = if (showLivePreview) "Live preview" else "Generated preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        if (showLivePreview) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ObsidianBg.copy(alpha = 0.80f),
+                                border = BorderStroke(0.5.dp, ObsidianBorder),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = "Step ${state.currentStep}/${state.steps} · ${state.previewMode.label} preview",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AccentBlue,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
+                            }
+                        } else {
+                            Surface(
+                                onClick = { viewModel.saveLatestToGallery(context) },
+                                shape = CircleShape,
+                                color = ObsidianBg.copy(alpha = 0.8f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Download,
+                                        contentDescription = "Save to gallery",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                         if (state.isGenerating) {
                             LinearProgressIndicator(
                                 progress = { (state.progress / 100f).coerceIn(0f, 1f) },
+                                color = AccentBlue,
+                                trackColor = ObsidianCardHigh,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
+                                    .height(3.dp)
                             )
                         }
                     }
@@ -839,6 +867,52 @@ fun DiffusionScreen(
                             trackColor = ObsidianCardHigh,
                             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Live Preview", style = MaterialTheme.typography.bodySmall)
+                            if (!state.taesdInstalled) {
+                                Text(
+                                    text = "Install TAESD for TAE mode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            SdPreviewMode.entries.forEach { mode ->
+                                val enabled = mode != SdPreviewMode.TAE || state.taesdInstalled
+                                val selected = state.previewMode == mode
+                                Surface(
+                                    onClick = { if (enabled) viewModel.updatePreviewMode(mode) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) AccentBlueDim else ObsidianCardHigh,
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = when {
+                                                selected -> AccentBlue
+                                                enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (state.isGenerating && state.latestLogLine.isNotBlank()) {

@@ -30,6 +30,7 @@ class LlamaServerProcessClient(
     @Volatile private var process: Process? = null
     @Volatile private var activePort: Int = -1
     @Volatile private var activeModelPath: String = ""
+    @Volatile private var activeMmprojPath: String? = null
     @Volatile private var workerPid: Int = -1
     @Volatile private var activeConnection: HttpURLConnection? = null
     @Volatile private var lastError: String? = null
@@ -41,6 +42,9 @@ class LlamaServerProcessClient(
 
     val isRunning: Boolean
         get() = process?.isAlive == true && activePort > 0
+
+    val supportsVision: Boolean
+        get() = isRunning && !activeMmprojPath.isNullOrBlank()
 
     fun lastLoadDurationMs(): Long = lastLoadMs
 
@@ -60,6 +64,7 @@ class LlamaServerProcessClient(
         modelName: String,
         expectedSizeMb: Float,
         config: RuntimeConfig,
+        pairedMmprojPath: String? = null,
         onLoadState: (EngineLoadState) -> Unit = {}
     ): Boolean {
         unload()
@@ -82,57 +87,78 @@ class LlamaServerProcessClient(
             return false
         }
 
+        val validMmproj = pairedMmprojPath?.takeIf { it.isNotBlank() && File(it).exists() }
         val mmapLabel = if (config.mmapMode == MmapMode.OFF) "no-mmap" else "mmap"
-        val cfgSummary = "${config.threads}T · ctx $DEFAULT_CTX · $mmapLabel"
-        val rawArgv = buildArgv(bin.absolutePath, modelPath, port, config)
-        val argv = CpuAffinityHelper.wrap(rawArgv, config.pinBigCores)
-        Log.i(TAG, "Starting llama-server: ${argv.joinToString(" ")}")
+        val visionLabel = if (validMmproj != null) " · vision" else ""
+        val cfgSummary = "${config.threads}T · ctx $DEFAULT_CTX · $mmapLabel$visionLabel"
+        val rawArgv = buildArgv(bin.absolutePath, modelPath, port, config, validMmproj)
+        val wrappedArgv = CpuAffinityHelper.wrap(rawArgv, config.pinBigCores)
+        val usedTaskset = wrappedArgv !== rawArgv && wrappedArgv.size > rawArgv.size
 
-        synchronized(logRing) { logRing.clear() }
-        lastError = null
+        var ready = false
+        for (attempt in 0..(if (usedTaskset) 1 else 0)) {
+            val argv = if (attempt == 0) wrappedArgv else rawArgv
+            if (attempt == 1) {
+                Log.w(TAG, "taskset failed on cpuset; retrying llama-server without taskset")
+            }
+            Log.i(TAG, "Starting llama-server: ${argv.joinToString(" ")}")
 
-        onLoadState(
-            EngineLoadState(
-                modelName = modelName,
-                backend = BACKEND_LABEL,
-                phase = "Spawning worker",
-                elapsedMs = 0L,
-                expectedSizeMb = expectedSizeMb,
-                configSummary = cfgSummary,
-                latestLogLine = "Launching $SERVER_LIB_NAME"
+            synchronized(logRing) { logRing.clear() }
+            lastError = null
+
+            onLoadState(
+                EngineLoadState(
+                    modelName = modelName,
+                    backend = BACKEND_LABEL,
+                    phase = "Spawning worker",
+                    elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L),
+                    expectedSizeMb = expectedSizeMb,
+                    configSummary = cfgSummary,
+                    latestLogLine = "Launching $SERVER_LIB_NAME"
+                )
             )
-        )
 
-        val proc = try {
-            ProcessBuilder(argv)
-                .redirectErrorStream(true)
-                .start()
-        } catch (t: Throwable) {
-            lastError = "Failed to start $SERVER_LIB_NAME: ${t.message}"
-            Log.e(TAG, lastError!!, t)
-            return false
+            val proc = try {
+                ProcessBuilder(argv)
+                    .redirectErrorStream(true)
+                    .start()
+            } catch (t: Throwable) {
+                lastError = "Failed to start $SERVER_LIB_NAME: ${t.message}"
+                Log.e(TAG, lastError!!, t)
+                return false
+            }
+
+            val pid = extractPid(proc)
+            synchronized(lock) {
+                process = proc
+                activePort = port
+                activeModelPath = modelPath
+                activeMmprojPath = validMmproj
+                workerPid = pid
+            }
+            latestFilteredLine = "Spawning $SERVER_LIB_NAME (PID ${if (pid > 0) pid else "?"})"
+            startLogDrain(proc)
+
+            ready = waitForReady(
+                proc = proc,
+                port = port,
+                timeoutMs = READY_TIMEOUT_MS,
+                startNs = startNs,
+                modelName = modelName,
+                expectedSizeMb = expectedSizeMb,
+                cfgSummary = cfgSummary,
+                onLoadState = onLoadState
+            )
+            if (ready || loadCancelled.get()) break
+            val tail = snapshotLogs()
+            if (attempt == 0 && usedTaskset && tail.contains("taskset:", ignoreCase = true)) {
+                unload()
+                loadCancelled.set(false)
+                cancelRequested.set(false)
+                continue
+            }
+            break
         }
-
-        val pid = extractPid(proc)
-        synchronized(lock) {
-            process = proc
-            activePort = port
-            activeModelPath = modelPath
-            workerPid = pid
-        }
-        latestFilteredLine = "Spawning $SERVER_LIB_NAME (PID ${if (pid > 0) pid else "?"})"
-        startLogDrain(proc)
-
-        val ready = waitForReady(
-            proc = proc,
-            port = port,
-            timeoutMs = READY_TIMEOUT_MS,
-            startNs = startNs,
-            modelName = modelName,
-            expectedSizeMb = expectedSizeMb,
-            cfgSummary = cfgSummary,
-            onLoadState = onLoadState
-        )
         if (loadCancelled.get()) {
             lastError = "Load cancelled"
             unload()
@@ -166,7 +192,8 @@ class LlamaServerProcessClient(
         maxNewTokens: Int,
         config: RuntimeConfig,
         onEvent: (LlmEvent) -> Unit,
-        onMemSample: ((rssMb: Int, vszMb: Int) -> Unit)? = null
+        onMemSample: ((rssMb: Int, vszMb: Int) -> Unit)? = null,
+        imageBase64Jpeg: String? = null
     ): GenerationStats {
         val port = activePort
         val proc = process
@@ -248,7 +275,14 @@ class LlamaServerProcessClient(
             )
         }
 
-        val body = buildChatRequestBody(prompt, history, maxNewTokens, config)
+        val body = buildChatRequestBody(
+            modelName = File(activeModelPath).nameWithoutExtension.ifBlank { "gguf" },
+            prompt = prompt,
+            history = history,
+            maxNewTokens = maxNewTokens,
+            config = config,
+            imageBase64Jpeg = imageBase64Jpeg
+        )
         var conn: HttpURLConnection? = null
         try {
             val url = URL("http://127.0.0.1:$port/v1/chat/completions")
@@ -408,6 +442,7 @@ class LlamaServerProcessClient(
             process = null
             activePort = -1
             activeModelPath = ""
+            activeMmprojPath = null
             workerPid = -1
         }
         if (proc != null) {
@@ -494,53 +529,6 @@ class LlamaServerProcessClient(
         -1
     }
 
-    private fun buildArgv(
-        binaryPath: String,
-        modelPath: String,
-        port: Int,
-        config: RuntimeConfig
-    ): List<String> = buildList {
-        add(binaryPath)
-        add("-m"); add(modelPath)
-        add("--host"); add("127.0.0.1")
-        add("--port"); add(port.toString())
-        add("-t"); add(config.threads.coerceIn(1, 8).toString())
-        add("-c"); add(DEFAULT_CTX.toString())
-        add("--jinja")
-        if (config.mmapMode == MmapMode.OFF) {
-            add("--no-mmap")
-        }
-    }
-
-    private fun buildChatRequestBody(
-        prompt: String,
-        history: List<Pair<String, String>>,
-        maxNewTokens: Int,
-        config: RuntimeConfig
-    ): String {
-        val messages = JSONArray()
-        if (config.systemPrompt.isNotBlank()) {
-            messages.put(JSONObject().put("role", "system").put("content", config.systemPrompt))
-        }
-        for ((role, content) in history) {
-            if (content.isNotBlank() && (role == "user" || role == "assistant")) {
-                messages.put(JSONObject().put("role", role).put("content", content))
-            }
-        }
-        messages.put(JSONObject().put("role", "user").put("content", prompt))
-
-        return JSONObject()
-            .put("model", File(activeModelPath).nameWithoutExtension.ifBlank { "gguf" })
-            .put("messages", messages)
-            .put("stream", true)
-            .put("stream_options", JSONObject().put("include_usage", true))
-            .put("timings_per_token", false)
-            .put("max_tokens", maxNewTokens)
-            .put("temperature", config.temperature.toDouble())
-            .put("top_p", config.topP.toDouble())
-            .toString()
-    }
-
     private fun startLogDrain(proc: Process) {
         val id = logThreadCounter.incrementAndGet()
         Thread({
@@ -611,5 +599,75 @@ class LlamaServerProcessClient(
         private const val TELEMETRY_INTERVAL_NS = 250_000_000L
         private val ANSI_REGEX = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
         private val logThreadCounter = AtomicInteger(0)
+
+        fun buildArgv(
+            binaryPath: String,
+            modelPath: String,
+            port: Int,
+            config: RuntimeConfig,
+            mmprojPath: String? = null
+        ): List<String> = buildList {
+            add(binaryPath)
+            add("-m"); add(modelPath)
+            if (!mmprojPath.isNullOrBlank()) {
+                add("--mmproj"); add(mmprojPath)
+            }
+            add("--host"); add("127.0.0.1")
+            add("--port"); add(port.toString())
+            add("-t"); add(config.threads.coerceIn(1, 8).toString())
+            add("-c"); add(DEFAULT_CTX.toString())
+            add("--jinja")
+            if (config.mmapMode == MmapMode.OFF) {
+                add("--no-mmap")
+            }
+        }
+
+        fun buildChatRequestBody(
+            modelName: String,
+            prompt: String,
+            history: List<Pair<String, String>>,
+            maxNewTokens: Int,
+            config: RuntimeConfig,
+            imageBase64Jpeg: String? = null
+        ): String {
+            val messages = JSONArray()
+            if (config.systemPrompt.isNotBlank()) {
+                messages.put(JSONObject().put("role", "system").put("content", config.systemPrompt))
+            }
+            for ((role, content) in history) {
+                if (content.isNotBlank() && (role == "user" || role == "assistant")) {
+                    messages.put(JSONObject().put("role", role).put("content", content))
+                }
+            }
+            val userMsg = JSONObject().put("role", "user")
+            if (!imageBase64Jpeg.isNullOrBlank()) {
+                val parts = JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("type", "image_url")
+                            .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageBase64Jpeg"))
+                    )
+                    .put(
+                        JSONObject()
+                            .put("type", "text")
+                            .put("text", prompt)
+                    )
+                userMsg.put("content", parts)
+            } else {
+                userMsg.put("content", prompt)
+            }
+            messages.put(userMsg)
+
+            return JSONObject()
+                .put("model", modelName.ifBlank { "gguf" })
+                .put("messages", messages)
+                .put("stream", true)
+                .put("stream_options", JSONObject().put("include_usage", true))
+                .put("timings_per_token", false)
+                .put("max_tokens", maxNewTokens)
+                .put("temperature", config.temperature.toDouble())
+                .put("top_p", config.topP.toDouble())
+                .toString()
+        }
     }
 }

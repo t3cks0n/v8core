@@ -8,6 +8,8 @@ interface InferenceEngine {
     val mode: StateFlow<EngineMode>
     val loadState: StateFlow<EngineLoadState?>
         get() = MutableStateFlow(null)
+    val supportsVision: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
 
     suspend fun loadLlm(
         configPath: String,
@@ -22,7 +24,8 @@ interface InferenceEngine {
         modelSizeMb: Float = 0f,
         tmpPath: String = "",
         backendTag: String = "MNN",
-        modelName: String = ""
+        modelName: String = "",
+        pairedMmprojPath: String? = null
     ): Boolean = loadLlm(configPath, config, modelSizeMb, tmpPath)
 
     fun cancelLoad() {}
@@ -42,7 +45,8 @@ interface InferenceEngine {
     fun generateLlm(
         prompt: String,
         maxNewTokens: Int = 512,
-        history: List<Pair<String, String>> = emptyList()
+        history: List<Pair<String, String>> = emptyList(),
+        imageBase64Jpeg: String? = null
     ): Flow<LlmEvent> = generateLlm(prompt, maxNewTokens)
 
     fun stopLlm()

@@ -1,5 +1,8 @@
 package com.v8core.app.ui.chat
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -7,7 +10,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,10 +42,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -62,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -70,7 +79,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +98,10 @@ import com.v8core.app.ui.theme.ObsidianCard
 import com.v8core.app.ui.theme.ObsidianCardHigh
 import com.v8core.app.ui.theme.ObsidianNav
 import com.v8core.app.ui.theme.StatusGreen
+import com.v8core.app.util.ChatImageEncoder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val PowerBg = Color(0xFF2B1619)
@@ -98,6 +113,7 @@ fun ChatScreen(
     activeLlmName: String?,
     isLoadingModel: Boolean,
     loadState: EngineLoadState? = null,
+    supportsVision: Boolean = false,
     thinkingEnabled: Boolean,
     verboseTelemetry: Boolean,
     onToggleThinking: () -> Unit,
@@ -112,6 +128,14 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val isLoaded = activeLlmName != null
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.attachImage(uri)
+        }
+    }
 
     LaunchedEffect(state.activeSession.messages.size, state.activeSession.messages.lastOrNull()?.content?.length) {
         if (state.activeSession.messages.isNotEmpty()) {
@@ -403,6 +427,13 @@ fun ChatScreen(
                 onTextChange = viewModel::updateInput,
                 isLoaded = isLoaded,
                 isGenerating = state.isGenerating,
+                supportsVision = supportsVision,
+                pendingImage = state.pendingImage,
+                isEncodingImage = state.isEncodingImage,
+                onAttachImage = {
+                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onClearPendingImage = viewModel::clearPendingImage,
                 onResetKv = viewModel::resetKvCache,
                 onSend = { viewModel.sendMessage() },
                 onStop = viewModel::stopGeneration
@@ -513,89 +544,169 @@ private fun CompactChatComposer(
     onTextChange: (String) -> Unit,
     isLoaded: Boolean,
     isGenerating: Boolean,
+    supportsVision: Boolean,
+    pendingImage: PendingChatImage?,
+    isEncodingImage: Boolean,
+    onAttachImage: () -> Unit,
+    onClearPendingImage: () -> Unit,
     onResetKv: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .imePadding()
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (isLoaded && !isGenerating) {
+        if (pendingImage != null) {
             Surface(
-                onClick = onResetKv,
-                shape = CircleShape,
+                shape = RoundedCornerShape(12.dp),
                 color = ObsidianCard,
-                modifier = Modifier.size(40.dp),
+                border = BorderStroke(0.5.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Rounded.Refresh,
-                        contentDescription = "Reset KV",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                Row(
+                    modifier = Modifier.padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val bmp = remember(pendingImage.thumbnailPath) {
+                        pendingImage.previewBitmap?.asImageBitmap()
+                    }
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "Attached image",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianCardHigh),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Text(
+                        text = "${pendingImage.maxEdgePx}px · Ready",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StatusGreen,
+                        modifier = Modifier.weight(1f)
                     )
+                    IconButton(onClick = onClearPendingImage, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Remove image",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = ObsidianCardHigh,
-            border = BorderStroke(0.5.dp, ObsidianBorder),
-            modifier = Modifier.weight(1f),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    enabled = isLoaded && !isGenerating,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(AccentBlue),
-                    maxLines = 4,
-                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
-                    decorationBox = { inner ->
-                        if (text.isEmpty()) {
-                            Text(
-                                text = if (isLoaded) "Message..." else "Load a model first",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    },
-                )
-                Spacer(Modifier.width(4.dp))
-                val canSend = isLoaded && text.isNotBlank()
+            if (isLoaded && !isGenerating) {
                 Surface(
-                    onClick = { if (isGenerating) onStop() else if (canSend) onSend() },
+                    onClick = onResetKv,
                     shape = CircleShape,
-                    color = when {
-                        isGenerating -> MaterialTheme.colorScheme.error
-                        canSend -> AccentBlue
-                        else -> ObsidianCard
-                    },
-                    modifier = Modifier.size(34.dp),
+                    color = ObsidianCard,
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isGenerating) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                            contentDescription = if (isGenerating) "Stop" else "Send",
-                            tint = if (isGenerating || canSend) Color(0xFF081426) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Reset KV",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
+                    }
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = ObsidianCardHigh,
+                border = BorderStroke(0.5.dp, ObsidianBorder),
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (supportsVision) 4.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (supportsVision) {
+                        Surface(
+                            onClick = { if (isLoaded && !isGenerating && !isEncodingImage) onAttachImage() },
+                            shape = CircleShape,
+                            color = if (pendingImage != null) AccentBlueDim else Color.Transparent,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Image,
+                                    contentDescription = "Attach image",
+                                    tint = if (pendingImage != null) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    BasicTextField(
+                        value = text,
+                        onValueChange = onTextChange,
+                        enabled = isLoaded && !isGenerating,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(AccentBlue),
+                        maxLines = 4,
+                        modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                        decorationBox = { inner ->
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = if (isLoaded) "Message..." else "Load a model first",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    val canSend = isLoaded && text.isNotBlank()
+                    Surface(
+                        onClick = { if (isGenerating) onStop() else if (canSend) onSend() },
+                        shape = CircleShape,
+                        color = when {
+                            isGenerating -> MaterialTheme.colorScheme.error
+                            canSend -> AccentBlue
+                            else -> ObsidianCard
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isGenerating) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                                contentDescription = if (isGenerating) "Stop" else "Send",
+                                tint = if (isGenerating || canSend) Color(0xFF081426) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -619,6 +730,14 @@ private fun ChatMessageItem(
     }
 
     if (isUser) {
+        val imgThumb by produceState<ImageBitmap?>(initialValue = null, key1 = message.imagePath) {
+            val path = message.imagePath
+            if (!path.isNullOrBlank()) {
+                value = withContext(Dispatchers.IO) {
+                    ChatImageEncoder.decodeThumbnail(path)?.asImageBitmap()
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End
@@ -628,12 +747,28 @@ private fun ChatMessageItem(
                 color = AccentBlueDim,
                 modifier = Modifier.widthIn(max = 290.dp)
             ) {
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    imgThumb?.let { bmp ->
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "User image",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .widthIn(max = 240.dp)
+                                .heightIn(max = 160.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                        )
+                    }
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
         }
     } else {

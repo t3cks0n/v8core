@@ -95,6 +95,17 @@ object SdCliProgressParser {
         if (memoryMode == MemoryMode.LOW_RAM && supportsBatchedCfgOff) {
             add("--batched-cfg"); add("off")
         }
+        val previewPath = request.previewPath?.takeIf { it.isNotBlank() }
+        if (request.previewMode != SdPreviewMode.OFF && previewPath != null) {
+            val effectiveMode = if (request.previewMode == SdPreviewMode.TAE && validTaesd == null) {
+                SdPreviewMode.PROJ
+            } else {
+                request.previewMode
+            }
+            add("--preview"); add(effectiveMode.cliArg)
+            add("--preview-path"); add(previewPath)
+            add("--preview-interval"); add("1")
+        }
         add("-o"); add(request.outputPath)
     }
 }

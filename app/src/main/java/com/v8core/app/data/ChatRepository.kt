@@ -25,6 +25,7 @@ data class ChatMessage(
     val role: String,
     val thinking: String = "",
     val content: String = "",
+    val imagePath: String? = null,
     val stats: MessageStats? = null
 )
 
@@ -65,6 +66,9 @@ class ChatRepository(context: Context) : ChatStore {
                         put("role", msg.role)
                         put("thinking", msg.thinking)
                         put("content", msg.content)
+                        if (!msg.imagePath.isNullOrBlank()) {
+                            put("imagePath", msg.imagePath)
+                        }
                         msg.stats?.let { st ->
                             put("stats", JSONObject().apply {
                                 put("promptTokens", st.promptTokens)
@@ -136,6 +140,7 @@ class ChatRepository(context: Context) : ChatStore {
                             role = m.optString("role", "user"),
                             thinking = m.optString("thinking", ""),
                             content = m.optString("content", ""),
+                            imagePath = m.optString("imagePath", "").takeIf { it.isNotBlank() },
                             stats = stats
                         )
                     )

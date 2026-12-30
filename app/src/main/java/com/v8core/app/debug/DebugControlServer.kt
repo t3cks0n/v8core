@@ -12,6 +12,8 @@ import com.v8core.app.engine.EngineLoadState
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.engine.SdPreviewMode
+import com.v8core.app.util.ChatImageEncoder
 import com.v8core.app.hf.HfBrowseCategory
 import com.v8core.app.hf.HfParamFilter
 import com.v8core.app.hf.HfSortOrder
@@ -132,7 +134,8 @@ class DebugControlServer(
                     benchRunning = app.benchmarkRunner.isRunning,
                     config = app.latestConfig,
                     lastError = app.engine.lastError() ?: app.benchmarkRunner.lastError.value,
-                    loadState = app.engine.loadState.value
+                    loadState = app.engine.loadState.value,
+                    supportsVision = app.engine.supportsVision.value
                 )
                 200 to json.toString()
             }
@@ -200,9 +203,18 @@ class DebugControlServer(
             }
 
             method == "POST" && path == "/chat/send" -> {
+                val payload = if (body.isNotBlank()) runCatching { JSONObject(body) }.getOrNull() ?: JSONObject() else JSONObject()
                 val prompt = extractPrompt(query, body)
                 if (prompt.isBlank()) {
                     return 400 to JSONObject().put("ok", false).put("error", "Missing prompt").toString()
+                }
+                val imagePath = (query["imagePath"] ?: payload.optString("imagePath", "")).trim()
+                val imageB64 = if (imagePath.isNotBlank()) {
+                    val encoded = ChatImageEncoder.encodeFromFile(app, File(imagePath))
+                        ?: return 400 to JSONObject().put("ok", false).put("error", "Failed to encode image: $imagePath").toString()
+                    encoded.base64Jpeg
+                } else {
+                    null
                 }
                 val thinking = StringBuilder()
                 val answer = StringBuilder()
@@ -211,7 +223,8 @@ class DebugControlServer(
                 runBlocking {
                     app.engine.generateLlm(
                         prompt = prompt,
-                        maxNewTokens = app.latestConfig.maxNewTokens
+                        maxNewTokens = app.latestConfig.maxNewTokens,
+                        imageBase64Jpeg = imageB64
                     ).collect { ev ->
                         when (ev) {
                             is LlmEvent.ThinkingDelta -> thinking.append(ev.text)
@@ -293,6 +306,13 @@ class DebugControlServer(
                 val useTaesd = if (payload.has("useTaesd")) payload.optBoolean("useTaesd", true)
                 else (query["useTaesd"]?.lowercase() != "false")
                 val resolvedTaesd = if (useTaesd) app.resolveTaesdPath() else null
+                val rawPreviewMode = SdPreviewMode.fromCliArg(query["preview"] ?: payload.optString("preview", "proj"))
+                val previewMode = if (rawPreviewMode == SdPreviewMode.TAE && resolvedTaesd == null) {
+                    SdPreviewMode.PROJ
+                } else {
+                    rawPreviewMode
+                }
+                val previewFile = if (previewMode != SdPreviewMode.OFF) app.liveSdPreviewFile() else null
                 val jobId = "sd_${System.currentTimeMillis()}"
                 val outFile = File(app.modelRepository.outputsDir, "dbg_$jobId.png")
 
@@ -307,6 +327,9 @@ class DebugControlServer(
                     .put("vaeDecodeSec", 0.0)
                     .put("taesdInstalled", app.resolveTaesdPath() != null)
                     .put("taesdUsed", resolvedTaesd != null)
+                    .put("previewMode", previewMode.cliArg)
+                    .put("previewUpdates", 0)
+                    .put("previewBytes", 0L)
                     .put("rssMb", 0)
                     .put("outputPath", outFile.absolutePath)
                     .put("outputBytes", 0L)
@@ -335,7 +358,9 @@ class DebugControlServer(
                             negativePrompt = neg,
                             batchCount = 1,
                             samplerId = sampler,
-                            taesdPath = resolvedTaesd
+                            taesdPath = resolvedTaesd,
+                            previewMode = previewMode,
+                            previewPath = previewFile?.absolutePath
                         )
                     ) { pct ->
                         val pid = app.engine.workerPid()
@@ -353,6 +378,9 @@ class DebugControlServer(
                             .put("vaeDecodeSec", (upd?.vaeDecodeSec ?: 0f).toDouble())
                             .put("taesdInstalled", app.resolveTaesdPath() != null)
                             .put("taesdUsed", resolvedTaesd != null)
+                            .put("previewMode", previewMode.cliArg)
+                            .put("previewUpdates", app.engine.lastSdPreviewCount())
+                            .put("previewBytes", app.engine.lastSdPreviewBytes())
                             .put("rssMb", peakRss)
                             .put("outputPath", outFile.absolutePath)
                             .put("outputBytes", if (outFile.exists()) outFile.length() else 0L)
@@ -371,6 +399,9 @@ class DebugControlServer(
                         .put("vaeDecodeSec", app.engine.lastSdVaeDecodeSec().toDouble())
                         .put("taesdInstalled", app.resolveTaesdPath() != null)
                         .put("taesdUsed", resolvedTaesd != null)
+                        .put("previewMode", previewMode.cliArg)
+                        .put("previewUpdates", app.engine.lastSdPreviewCount())
+                        .put("previewBytes", app.engine.lastSdPreviewBytes())
                         .put("rssMb", peakRss)
                         .put("outputPath", outFile.absolutePath)
                         .put("outputBytes", bytes)
@@ -381,6 +412,7 @@ class DebugControlServer(
                     .put("started", true)
                     .put("jobId", jobId)
                     .put("taesdUsed", resolvedTaesd != null)
+                    .put("previewMode", previewMode.cliArg)
                     .toString()
             }
 
@@ -624,11 +656,13 @@ class DebugControlServer(
             benchRunning: Boolean,
             config: RuntimeConfig,
             lastError: String?,
-            loadState: EngineLoadState? = null
+            loadState: EngineLoadState? = null,
+            supportsVision: Boolean = false
         ): JSONObject = JSONObject()
             .put("tab", tab)
             .put("engineMode", engineMode)
             .put("activeModel", activeModel ?: JSONObject.NULL)
+            .put("supportsVision", supportsVision)
             .put("workerPid", workerPid ?: JSONObject.NULL)
             .put("workerRssMb", workerRssMb)
             .put("workerVszMb", workerVszMb)

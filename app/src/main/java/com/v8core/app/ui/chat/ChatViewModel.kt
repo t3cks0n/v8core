@@ -1,5 +1,7 @@
 package com.v8core.app.ui.chat
 
+import android.graphics.Bitmap
+import android.net.Uri
 import com.v8core.app.data.ChatMessage
 import com.v8core.app.data.ChatSession
 import com.v8core.app.data.ChatStore
@@ -8,6 +10,7 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.InferenceEngine
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.util.EncodedChatImage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,12 +20,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
+
+data class PendingChatImage(
+    val thumbnailPath: String,
+    val base64Jpeg: String,
+    val previewBitmap: Bitmap?,
+    val maxEdgePx: Int
+)
 
 data class ChatUiState(
     val sessions: List<ChatSession> = emptyList(),
     val activeSession: ChatSession = ChatSession(),
     val inputText: String = "",
+    val pendingImage: PendingChatImage? = null,
+    val isEncodingImage: Boolean = false,
     val isGenerating: Boolean = false,
     val isThinkingActive: Boolean = false,
     val telemetryPhase: String = "",
@@ -43,6 +56,8 @@ class ChatViewModel(
     private val scope: CoroutineScope,
     private val configProvider: () -> RuntimeConfig = { RuntimeConfig() },
     private val onBusyChanged: (Boolean) -> Unit = {},
+    private val encodeImageUri: ((Uri) -> EncodedChatImage?)? = null,
+    private val decodeImageThumb: ((String) -> Bitmap?)? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val _uiState = MutableStateFlow(
@@ -71,6 +86,35 @@ class ChatViewModel(
 
     fun updateInput(text: String) {
         _uiState.update { it.copy(inputText = text, errorMessage = null) }
+    }
+
+    fun attachImage(uri: Uri) {
+        val encoder = encodeImageUri ?: return
+        if (_uiState.value.isEncodingImage || _uiState.value.isGenerating) return
+        _uiState.update { it.copy(isEncodingImage = true, errorMessage = null) }
+        scope.launch(ioDispatcher) {
+            val encoded = encoder(uri)
+            if (encoded == null) {
+                _uiState.update { it.copy(isEncodingImage = false, errorMessage = "Failed to load selected image.") }
+                return@launch
+            }
+            val thumb = decodeImageThumb?.invoke(encoded.thumbnailPath)
+            _uiState.update {
+                it.copy(
+                    isEncodingImage = false,
+                    pendingImage = PendingChatImage(
+                        thumbnailPath = encoded.thumbnailPath,
+                        base64Jpeg = encoded.base64Jpeg,
+                        previewBitmap = thumb,
+                        maxEdgePx = maxOf(encoded.width, encoded.height)
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearPendingImage() {
+        _uiState.update { it.copy(pendingImage = null) }
     }
 
     fun dismissError() {
@@ -145,11 +189,16 @@ class ChatViewModel(
             return
         }
 
+        val attached = if (overridePrompt == null) _uiState.value.pendingImage else null
         val maxTokens = configProvider().maxNewTokens
         val priorHistory = _uiState.value.activeSession.messages
             .filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
             .map { it.role to it.content }
-        val userMsg = ChatMessage(role = "user", content = prompt)
+        val userMsg = ChatMessage(
+            role = "user",
+            content = prompt,
+            imagePath = attached?.thumbnailPath
+        )
         val assistantMsg = ChatMessage(role = "assistant")
         val now = System.currentTimeMillis()
 
@@ -167,6 +216,7 @@ class ChatViewModel(
                 activeSession = updatedSession,
                 sessions = mergeSession(state.sessions, updatedSession),
                 inputText = "",
+                pendingImage = if (overridePrompt == null) null else state.pendingImage,
                 isGenerating = true,
                 isThinkingActive = false,
                 telemetryPhase = "PREFILL",
@@ -192,7 +242,8 @@ class ChatViewModel(
                 engine.generateLlm(
                     prompt = prompt,
                     maxNewTokens = maxTokens,
-                    history = priorHistory
+                    history = priorHistory,
+                    imageBase64Jpeg = attached?.base64Jpeg
                 ).collect { event ->
                     when (event) {
                         is LlmEvent.ThinkingDelta -> {

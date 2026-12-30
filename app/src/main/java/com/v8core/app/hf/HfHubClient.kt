@@ -11,6 +11,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 
 class HfHubClient(
     private val endpointProvider: () -> String = { "https://huggingface.co" },
@@ -21,7 +22,82 @@ class HfHubClient(
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 25_000
         private const val MAX_TREE_PAGES = 10
+        private const val README_RANGE_END = 16_383L
         private val SKIP_FILES = setOf(".gitattributes", ".gitignore", "README.md", "LICENSE", "LICENSE.txt")
+        private val QUANT_REGEX = Regex(
+            "(?<![A-Za-z0-9])(IQ[1-4]_[A-Z0-9_]+|Q[2-8]_[0-9A-Z_]+|FP16|F16|BF16|FP32|INT4|INT8)(?![A-Za-z0-9])",
+            RegexOption.IGNORE_CASE
+        )
+        private val YAML_FRONTMATTER_REGEX = Regex("\\A---\\s*\\r?\\n[\\s\\S]*?\\r?\\n---\\s*\\r?\\n?")
+        private val MD_BADGE_LINK_REGEX = Regex("\\[!\\[[^]]*]\\([^)]*\\)]\\([^)]*\\)")
+        private val MD_IMAGE_REGEX = Regex("!\\[[^]]*]\\([^)]*\\)")
+        private val HTML_TAG_REGEX = Regex("<[^>]+>")
+        private val MD_LINK_REGEX = Regex("\\[([^]]+)]\\([^)]*\\)")
+
+        fun formatCompactCount(n: Long): String = when {
+            n >= 1_000_000L -> String.format(Locale.US, "%.1fM", n / 1_000_000.0)
+            n >= 1_000L -> String.format(Locale.US, "%.1fk", n / 1_000.0)
+            else -> n.coerceAtLeast(0L).toString()
+        }
+
+        fun formatFileSize(bytes: Long): String = when {
+            bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+            bytes >= 1024L * 1024L -> String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+            bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+            else -> "$bytes B"
+        }
+
+        fun parseQuantTag(path: String): String? {
+            val fileName = path.substringAfterLast("/")
+            return QUANT_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
+        }
+
+        fun detectFormatTag(path: String): String {
+            val lower = path.substringAfterLast("/").lowercase(Locale.US)
+            return when {
+                lower.contains("mmproj") && lower.endsWith(".gguf") -> "MMPROJ"
+                lower.endsWith(".gguf") -> "GGUF"
+                lower.endsWith(".safetensors") -> "SAFETENSORS"
+                lower.endsWith(".ckpt") -> "CKPT"
+                lower.endsWith(".mnn") -> "MNN"
+                else -> "OTHER"
+            }
+        }
+
+        fun isSelectableWeight(path: String): Boolean {
+            val lower = path.substringAfterLast("/").lowercase(Locale.US)
+            return lower.endsWith(".gguf") || lower.endsWith(".safetensors") || lower.endsWith(".ckpt")
+        }
+
+        fun stripReadmeToSummary(raw: String, maxChars: Int = 900): String {
+            if (raw.isBlank()) return ""
+            var text = raw.replace("\r\n", "\n")
+            text = YAML_FRONTMATTER_REGEX.replace(text, "")
+            text = MD_BADGE_LINK_REGEX.replace(text, "")
+            text = MD_IMAGE_REGEX.replace(text, "")
+            text = HTML_TAG_REGEX.replace(text, " ")
+            text = MD_LINK_REGEX.replace(text, "$1")
+            // Clean markdown headings and code fences to compact readable prose
+            val lines = text.lines().mapNotNull { rawLine ->
+                val line = rawLine.trim()
+                when {
+                    line.isEmpty() -> ""
+                    line.startsWith("```") -> null
+                    line.startsWith("|") && line.contains("---") -> null
+                    line.startsWith("#") -> line.trimStart('#', ' ')
+                    else -> line
+                }
+            }
+            val collapsed = lines.joinToString("\n")
+                .replace(Regex("[ \t]{2,}"), " ")
+                .replace(Regex("\n{3,}"), "\n\n")
+                .trim()
+            return if (collapsed.length > maxChars) {
+                collapsed.take(maxChars).substringBeforeLast(" ").trimEnd() + "…"
+            } else {
+                collapsed
+            }
+        }
 
         fun encodeRepoPath(path: String): String =
             path.split("/").joinToString("/") { seg ->
@@ -50,12 +126,30 @@ class HfHubClient(
                 val author = id.substringBefore("/", "")
                 val name = id.substringAfter("/", id)
                 val pipeline = obj.optString("pipeline_tag", "")
-                val lower = id.lowercase()
+                val lower = id.lowercase(Locale.US)
+                val tags = mutableListOf<String>()
+                obj.optJSONArray("tags")?.let { tArr ->
+                    for (t in 0 until tArr.length()) {
+                        tags += tArr.optString(t).lowercase(Locale.US)
+                    }
+                }
                 val isDiff = pipeline.contains("image", true) ||
                     lower.contains("diffusion") ||
                     lower.contains("sana") ||
                     lower.contains("sd15") ||
-                    lower.contains("flux")
+                    lower.contains("sdxl") ||
+                    lower.contains("dreamshaper") ||
+                    lower.contains("flux") ||
+                    lower.contains("lcm")
+                val hasMnn = lower.contains("mnn") || author.equals("taobao-mnn", ignoreCase = true)
+                val hasGguf = lower.contains("gguf") || "gguf" in tags
+                val formatHint = when {
+                    hasMnn && isDiff -> "MNN SD"
+                    hasMnn -> "MNN"
+                    hasGguf -> "GGUF"
+                    isDiff -> "SD"
+                    else -> "HF"
+                }
                 val gatedRaw = obj.opt("gated")
                 val isGated = (gatedRaw is Boolean && gatedRaw) ||
                     (gatedRaw is String && gatedRaw.isNotBlank() && gatedRaw != "false")
@@ -69,6 +163,7 @@ class HfHubClient(
                     lastModified = obj.optString("lastModified", "").take(10),
                     isGated = isGated,
                     isDiffusionHint = isDiff,
+                    formatHint = formatHint,
                 )
             }
             return out
@@ -90,14 +185,26 @@ class HfHubClient(
                 val lfsObj = obj.optJSONObject("lfs")
                 val size = lfsObj?.optLong("size", 0L)?.takeIf { it > 0L }
                     ?: obj.optLong("size", 0L)
-                files += HfFileEntry(path = path, sizeBytes = size)
+                files += HfFileEntry(
+                    path = path,
+                    sizeBytes = size,
+                    quantTag = parseQuantTag(path),
+                    formatTag = detectFormatTag(path),
+                    isSelectableWeight = isSelectableWeight(path),
+                )
             }
             return files
         }
 
         fun buildRepoTree(repoId: String, rawFiles: List<HfFileEntry>): HfRepoTree {
             val dedup = LinkedHashMap<String, HfFileEntry>()
-            rawFiles.forEach { dedup[it.path] = it }
+            rawFiles.forEach { entry ->
+                dedup[entry.path] = entry.copy(
+                    quantTag = entry.quantTag ?: parseQuantTag(entry.path),
+                    formatTag = if (entry.formatTag == "OTHER") detectFormatTag(entry.path) else entry.formatTag,
+                    isSelectableWeight = entry.isSelectableWeight || isSelectableWeight(entry.path),
+                )
+            }
             val files = dedup.values.sortedBy { it.path }
 
             var hasConfigJson = false
@@ -105,16 +212,38 @@ class HfHubClient(
             var hasUnetOrTransformer = false
             var hasVaeDecoder = false
             var hasGguf = false
+            var hasSafetensorsOrCkpt = false
             for (entry in files) {
-                val lower = entry.path.substringAfterLast("/").lowercase()
+                val lower = entry.path.substringAfterLast("/").lowercase(Locale.US)
                 if (lower == "config.json") hasConfigJson = true
                 if (lower.endsWith(".mnn")) hasMnn = true
                 if (lower == "unet.mnn" || lower == "transformer.mnn") hasUnetOrTransformer = true
                 if (lower == "vae_decoder.mnn") hasVaeDecoder = true
                 if (lower.endsWith(".gguf")) hasGguf = true
+                if (lower.endsWith(".safetensors") || lower.endsWith(".ckpt")) hasSafetensorsOrCkpt = true
             }
             val isDiff = hasUnetOrTransformer && hasVaeDecoder
             val isLlm = !isDiff && hasConfigJson && hasMnn
+            val lowerId = repoId.lowercase(Locale.US)
+            val isSdHint = lowerId.contains("diffusion") ||
+                lowerId.contains("sd-") ||
+                lowerId.contains("sd15") ||
+                lowerId.contains("sdxl") ||
+                lowerId.contains("lcm") ||
+                lowerId.contains("dreamshaper") ||
+                lowerId.contains("flux") ||
+                lowerId.contains("hassaku") ||
+                lowerId.contains("pony") ||
+                lowerId.contains("animagine")
+            val repoKind = when {
+                isDiff -> HfRepoKind.MNN_DIFFUSION
+                isLlm -> HfRepoKind.MNN_LLM
+                hasSafetensorsOrCkpt && isSdHint -> HfRepoKind.SD_CHECKPOINT
+                hasGguf && isSdHint -> HfRepoKind.SD_CHECKPOINT
+                hasGguf -> HfRepoKind.GGUF_LLM
+                hasSafetensorsOrCkpt -> HfRepoKind.SD_CHECKPOINT
+                else -> HfRepoKind.MIXED
+            }
             return HfRepoTree(
                 repoId = repoId,
                 files = files,
@@ -122,6 +251,7 @@ class HfHubClient(
                 isMnnLlm = isLlm,
                 isMnnDiffusion = isDiff,
                 isGgufOnly = !isLlm && !isDiff && hasGguf,
+                repoKind = repoKind,
             )
         }
     }
@@ -140,35 +270,113 @@ class HfHubClient(
         val base = endpointProvider().trimEnd('/')
         val params = mutableListOf("sort=downloads", "direction=-1", "limit=$limit")
         when (category) {
-            HfBrowseCategory.OFFICIAL_MNN -> {
-                params += "author=taobao-mnn"
-                if (trimmed.isNotBlank()) params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
+            HfBrowseCategory.MNN -> {
+                if (trimmed.isNotBlank()) {
+                    params += "search=${URLEncoder.encode("$trimmed MNN", "UTF-8")}"
+                } else {
+                    params += "author=taobao-mnn"
+                }
             }
-            HfBrowseCategory.DIFFUSION -> {
-                params += "author=taobao-mnn"
-                val q = if (trimmed.isNotBlank()) trimmed else "diffusion"
+            HfBrowseCategory.GGUF_LLM -> {
+                params += "filter=gguf"
+                params += "pipeline_tag=text-generation"
+                if (trimmed.isNotBlank()) {
+                    params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
+                }
+            }
+            HfBrowseCategory.SD_IMAGE -> {
+                params += "pipeline_tag=text-to-image"
+                val q = if (trimmed.isNotBlank()) trimmed else "lcm"
                 params += "search=${URLEncoder.encode(q, "UTF-8")}"
             }
-            HfBrowseCategory.COMMUNITY_MNN -> {
-                val q = if (trimmed.isNotBlank()) "$trimmed MNN" else "MNN"
-                params += "search=${URLEncoder.encode(q, "UTF-8")}"
+            HfBrowseCategory.ALL -> {
+                if (trimmed.isNotBlank()) {
+                    params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
+                }
             }
         }
         val body = httpGetWithHeaders("$base/api/models?${params.joinToString("&")}").first
         val parsed = parseRepoSummaries(body)
 
-        if (category == HfBrowseCategory.DIFFUSION && trimmed.isBlank()) {
-            val sanaBody = runCatching {
-                httpGetWithHeaders("$base/api/models?author=taobao-mnn&search=Sana&limit=10").first
+        if (category == HfBrowseCategory.SD_IMAGE && trimmed.isBlank()) {
+            val extra = runCatching {
+                httpGetWithHeaders("$base/api/models?search=stable-diffusion-v1-5&sort=downloads&direction=-1&limit=10").first
             }.getOrNull()
             val merged = LinkedHashMap<String, HfRepoSummary>()
             parsed.forEach { merged[it.repoId] = it }
-            if (sanaBody != null) {
-                parseRepoSummaries(sanaBody).forEach { merged.putIfAbsent(it.repoId, it) }
+            if (extra != null) {
+                parseRepoSummaries(extra).forEach { merged.putIfAbsent(it.repoId, it) }
             }
             return@withContext merged.values.toList()
         }
         parsed
+    }
+
+    suspend fun fetchRepoDetail(repoId: String): HfRepoDetail = withContext(Dispatchers.IO) {
+        val base = endpointProvider().trimEnd('/')
+        val metaBody = httpGetWithHeaders("$base/api/models/$repoId").first
+        val obj = JSONObject(metaBody)
+        val tree = fetchRepoTree(repoId)
+
+        val tags = mutableListOf<String>()
+        var license = ""
+        var baseModel = ""
+        obj.optJSONArray("tags")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val t = arr.optString(i)
+                if (t.startsWith("license:")) {
+                    license = t.removePrefix("license:")
+                } else if (t.startsWith("base_model:")) {
+                    baseModel = t.removePrefix("base_model:")
+                } else if (t.isNotBlank() && !t.contains(":")) {
+                    tags += t
+                }
+            }
+        }
+        if (license.isBlank()) {
+            obj.optJSONObject("cardData")?.optString("license")?.takeIf { it.isNotBlank() }?.let { license = it }
+        }
+        val rawReadme = runCatching { fetchReadmeSnippet(repoId) }.getOrDefault("")
+        val summary = stripReadmeToSummary(rawReadme).ifBlank {
+            buildFallbackSummary(tags, baseModel, obj.optString("pipeline_tag", ""), tree.repoKind)
+        }
+        HfRepoDetail(
+            repoId = repoId,
+            summary = summary,
+            tags = tags.distinct().take(8),
+            license = license,
+            baseModel = baseModel,
+            pipelineTag = obj.optString("pipeline_tag", ""),
+            downloads = obj.optLong("downloads", 0L),
+            likes = obj.optInt("likes", 0),
+            lastModified = obj.optString("lastModified", "").take(10),
+            tree = tree,
+        )
+    }
+
+    private fun buildFallbackSummary(
+        tags: List<String>,
+        baseModel: String,
+        pipeline: String,
+        kind: HfRepoKind,
+    ): String = buildString {
+        append("${kind.label} repository")
+        if (pipeline.isNotBlank()) append(" ($pipeline)")
+        append('.')
+        if (baseModel.isNotBlank()) append(" Base model: $baseModel.")
+        if (tags.isNotEmpty()) append(" Tags: ${tags.take(6).joinToString(", ")}.")
+    }
+
+    private fun fetchReadmeSnippet(repoId: String): String {
+        val url = buildResolveUrl(repoId, "README.md")
+        val conn = openDownloadConnection(url, rangeStart = 0L, rangeEnd = README_RANGE_END)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299 && code != 206) return ""
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun fetchSingleModel(repoId: String): HfRepoSummary? {
@@ -204,6 +412,7 @@ class HfHubClient(
     fun openDownloadConnection(
         initialUrl: String,
         rangeStart: Long = 0L,
+        rangeEnd: Long? = null,
     ): HttpURLConnection {
         val token = tokenProvider().trim()
         val originHost = URI(initialUrl).host
@@ -219,8 +428,9 @@ class HfHubClient(
                 if (token.isNotEmpty() && targetHost.equals(originHost, ignoreCase = true)) {
                     setRequestProperty("Authorization", "Bearer $token")
                 }
-                if (rangeStart > 0L) {
-                    setRequestProperty("Range", "bytes=$rangeStart-")
+                when {
+                    rangeEnd != null && rangeEnd >= rangeStart -> setRequestProperty("Range", "bytes=$rangeStart-$rangeEnd")
+                    rangeStart > 0L -> setRequestProperty("Range", "bytes=$rangeStart-")
                 }
             }
             val code = conn.responseCode

@@ -9,6 +9,9 @@ import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.hf.HfBrowseCategory
 import com.v8core.app.hf.HfDownloadManager
 import com.v8core.app.hf.HfDownloadState
+import com.v8core.app.hf.HfFileEntry
+import com.v8core.app.hf.HfRepoDetail
+import com.v8core.app.hf.HfRepoKind
 import com.v8core.app.hf.HfRepoSummary
 import com.v8core.app.hf.HfRepoTree
 import kotlinx.coroutines.CoroutineScope
@@ -44,13 +47,16 @@ data class ModelsUiState(
     val importProgress: Float = 0f,
     val statusMessage: String? = null,
     // Hugging Face Hub state
-    val hfCategory: HfBrowseCategory = HfBrowseCategory.OFFICIAL_MNN,
+    val hfCategory: HfBrowseCategory = HfBrowseCategory.MNN,
     val hfQuery: String = "",
     val hfToken: String = "",
     val hfEndpoint: String = "https://huggingface.co",
     val hfLoading: Boolean = false,
     val hfError: String? = null,
     val hfResults: List<HfRepoSummary> = emptyList(),
+    val hfDetailRepo: HfRepoSummary? = null,
+    val hfLoadingDetailRepoId: String? = null,
+    val hfDetails: Map<String, HfRepoDetail> = emptyMap(),
     val hfExpandedRepoId: String? = null,
     val hfLoadingTreeRepoId: String? = null,
     val hfTrees: Map<String, HfRepoTree> = emptyMap(),
@@ -354,8 +360,60 @@ class ModelsViewModel(
         }
     }
 
+    fun openRepoDetail(repo: HfRepoSummary) {
+        _uiState.update { it.copy(hfDetailRepo = repo, hfError = null) }
+        if (_uiState.value.hfDetails.containsKey(repo.repoId)) return
+        _uiState.update { it.copy(hfLoadingDetailRepoId = repo.repoId) }
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { app.hfHubClient.fetchRepoDetail(repo.repoId) }
+            res.onSuccess { detail ->
+                _uiState.update { state ->
+                    state.copy(
+                        hfLoadingDetailRepoId = null,
+                        hfDetails = state.hfDetails + (repo.repoId to detail),
+                        hfTrees = state.hfTrees + (repo.repoId to detail.tree)
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        hfLoadingDetailRepoId = null,
+                        hfError = err.message ?: "Failed to load repo details"
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeRepoDetail() {
+        _uiState.update { it.copy(hfDetailRepo = null) }
+    }
+
+    fun destinationDirForRepo(kind: HfRepoKind): File {
+        val base = destinationRootForDownload()
+        return when (kind) {
+            HfRepoKind.SD_CHECKPOINT -> File(base, "imagemodels")
+            else -> base
+        }
+    }
+
+    fun startHfSelectedDownload(
+        repoId: String,
+        repoKind: HfRepoKind,
+        files: List<HfFileEntry>,
+        singleFileMode: Boolean
+    ) {
+        val destDir = destinationDirForRepo(repoKind)
+        app.hfDownloadManager.startSelectedFilesDownload(
+            repoId = repoId,
+            files = files,
+            destDir = destDir,
+            singleFileMode = singleFileMode
+        )
+    }
+
     fun startHfDownload(tree: HfRepoTree) {
-        val destRoot = destinationRootForDownload()
+        val destRoot = destinationDirForRepo(tree.repoKind)
         app.hfDownloadManager.startDownload(tree, destRoot)
     }
 

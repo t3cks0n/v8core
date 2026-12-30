@@ -41,6 +41,8 @@ class MnnInferenceEngine(
 
     fun lastError(): String? = serverClient.lastServerError()
 
+    fun workerPid(): Int = if (serverClient.isRunning) serverClient.currentPid else -1
+
     override suspend fun loadLlm(
         configPath: String,
         config: RuntimeConfig,

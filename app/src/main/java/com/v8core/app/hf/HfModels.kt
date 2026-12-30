@@ -1,9 +1,18 @@
 package com.v8core.app.hf
 
 enum class HfBrowseCategory(val label: String) {
-    OFFICIAL_MNN("Official MNN"),
-    DIFFUSION("Diffusion"),
-    COMMUNITY_MNN("All MNN"),
+    MNN("MNN"),
+    GGUF_LLM("GGUF LLM"),
+    SD_IMAGE("SD / Image"),
+    ALL("All"),
+}
+
+enum class HfRepoKind(val label: String) {
+    MNN_LLM("MNN"),
+    MNN_DIFFUSION("MNN SD"),
+    GGUF_LLM("GGUF"),
+    SD_CHECKPOINT("SD"),
+    MIXED("MIXED"),
 }
 
 data class HfRepoSummary(
@@ -16,12 +25,19 @@ data class HfRepoSummary(
     val lastModified: String,
     val isGated: Boolean,
     val isDiffusionHint: Boolean,
+    val formatHint: String = "MNN",
 )
 
 data class HfFileEntry(
     val path: String,
     val sizeBytes: Long,
-)
+    val quantTag: String? = null,
+    val formatTag: String = "OTHER",
+    val isSelectableWeight: Boolean = false,
+) {
+    val fileName: String
+        get() = path.substringAfterLast("/")
+}
 
 data class HfRepoTree(
     val repoId: String,
@@ -30,6 +46,25 @@ data class HfRepoTree(
     val isMnnLlm: Boolean,
     val isMnnDiffusion: Boolean,
     val isGgufOnly: Boolean,
+    val repoKind: HfRepoKind = when {
+        isMnnDiffusion -> HfRepoKind.MNN_DIFFUSION
+        isMnnLlm -> HfRepoKind.MNN_LLM
+        isGgufOnly -> HfRepoKind.GGUF_LLM
+        else -> HfRepoKind.MIXED
+    },
+)
+
+data class HfRepoDetail(
+    val repoId: String,
+    val summary: String,
+    val tags: List<String>,
+    val license: String,
+    val baseModel: String,
+    val pipelineTag: String,
+    val downloads: Long,
+    val likes: Int,
+    val lastModified: String,
+    val tree: HfRepoTree,
 )
 
 enum class HfDownloadStatus { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, CANCELLED }

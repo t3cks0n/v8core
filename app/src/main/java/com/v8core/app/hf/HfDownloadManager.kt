@@ -33,11 +33,201 @@ class HfDownloadManager(
     private val cancelFlags = ConcurrentHashMap<String, Boolean>()
     private val cachedTrees = ConcurrentHashMap<String, HfRepoTree>()
     private val cachedRoots = ConcurrentHashMap<String, File>()
+    private val cachedSingleMode = ConcurrentHashMap<String, Boolean>()
+
+    fun startSelectedFilesDownload(
+        repoId: String,
+        files: List<HfFileEntry>,
+        destDir: File,
+        singleFileMode: Boolean,
+    ) {
+        if (files.isEmpty()) return
+        val subsetTree = HfRepoTree(
+            repoId = repoId,
+            files = files,
+            totalBytes = files.sumOf { it.sizeBytes },
+            isMnnLlm = false,
+            isMnnDiffusion = false,
+            isGgufOnly = singleFileMode,
+        )
+        if (!singleFileMode) {
+            startDownload(subsetTree, destDir)
+            return
+        }
+        if (jobs[repoId]?.isActive == true) return
+        cachedTrees[repoId] = subsetTree
+        cachedRoots[repoId] = destDir
+        cachedSingleMode[repoId] = true
+        pauseFlags[repoId] = false
+        cancelFlags[repoId] = false
+        destDir.mkdirs()
+
+        val totalBytes = subsetTree.totalBytes.coerceAtLeast(0L)
+        updateState(
+            HfDownloadState(
+                repoId = repoId,
+                status = HfDownloadStatus.QUEUED,
+                totalFiles = files.size,
+                totalBytes = totalBytes,
+                destinationPath = destDir.absolutePath,
+            )
+        )
+        ensureServiceRunning()
+
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                var baseCompletedBytes = 0L
+                val buffer = ByteArray(64 * 1024)
+                var emaSpeed = 0.0
+                var lastUiNs = 0L
+                var lastSampleNs: Long
+                var lastSampleBytes: Long
+
+                for ((idx, entry) in files.withIndex()) {
+                    checkFlags(repoId)
+                    val safeName = entry.path.substringAfterLast("/").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val targetFile = File(destDir, safeName)
+                    val partFile = File(destDir, "$safeName.part")
+
+                    if (targetFile.exists() && (entry.sizeBytes <= 0L || targetFile.length() == entry.sizeBytes)) {
+                        baseCompletedBytes += targetFile.length()
+                        continue
+                    }
+
+                    var existingBytes = if (partFile.exists()) partFile.length() else 0L
+                    val url = client.buildResolveUrl(repoId, entry.path)
+                    val conn = client.openDownloadConnection(url, rangeStart = existingBytes)
+                    try {
+                        val code = conn.responseCode
+                        val append = when (code) {
+                            206 -> existingBytes > 0L
+                            200 -> {
+                                existingBytes = 0L
+                                false
+                            }
+                            else -> throw IOException("HTTP $code for ${entry.path}")
+                        }
+                        var fileBytes = existingBytes
+                        lastSampleNs = System.nanoTime()
+                        lastSampleBytes = baseCompletedBytes + fileBytes
+
+                        updateState(
+                            HfDownloadState(
+                                repoId = repoId,
+                                status = HfDownloadStatus.DOWNLOADING,
+                                currentFile = safeName,
+                                fileIndex = idx + 1,
+                                totalFiles = files.size,
+                                downloadedBytes = baseCompletedBytes + fileBytes,
+                                totalBytes = totalBytes,
+                                bytesPerSec = emaSpeed.toLong(),
+                                etaSeconds = computeEta(totalBytes, baseCompletedBytes + fileBytes, emaSpeed),
+                                destinationPath = targetFile.absolutePath,
+                            )
+                        )
+
+                        conn.inputStream.use { input ->
+                            FileOutputStream(partFile, append).use { output ->
+                                while (isActive) {
+                                    checkFlags(repoId)
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    output.write(buffer, 0, read)
+                                    fileBytes += read
+
+                                    val nowNs = System.nanoTime()
+                                    if (nowNs - lastUiNs >= 250_000_000L) {
+                                        val downloadedNow = baseCompletedBytes + fileBytes
+                                        val dtSec = ((nowNs - lastSampleNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                                        val instSpeed = ((downloadedNow - lastSampleBytes).coerceAtLeast(0L)) / dtSec
+                                        emaSpeed = if (emaSpeed <= 0.0) instSpeed else (emaSpeed * 0.7 + instSpeed * 0.3)
+                                        lastSampleNs = nowNs
+                                        lastSampleBytes = downloadedNow
+                                        lastUiNs = nowNs
+                                        updateState(
+                                            HfDownloadState(
+                                                repoId = repoId,
+                                                status = HfDownloadStatus.DOWNLOADING,
+                                                currentFile = safeName,
+                                                fileIndex = idx + 1,
+                                                totalFiles = files.size,
+                                                downloadedBytes = downloadedNow,
+                                                totalBytes = totalBytes,
+                                                bytesPerSec = emaSpeed.toLong(),
+                                                etaSeconds = computeEta(totalBytes, downloadedNow, emaSpeed),
+                                                destinationPath = targetFile.absolutePath,
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        checkFlags(repoId)
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!partFile.renameTo(targetFile)) {
+                            partFile.copyTo(targetFile, overwrite = true)
+                            partFile.delete()
+                        }
+                        baseCompletedBytes += targetFile.length()
+                        onDownloadCompleted(targetFile)
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+
+                updateState(
+                    HfDownloadState(
+                        repoId = repoId,
+                        status = HfDownloadStatus.COMPLETED,
+                        fileIndex = files.size,
+                        totalFiles = files.size,
+                        downloadedBytes = totalBytes.coerceAtLeast(baseCompletedBytes),
+                        totalBytes = totalBytes.coerceAtLeast(baseCompletedBytes),
+                        destinationPath = destDir.absolutePath,
+                    )
+                )
+                Log.i(TAG, "Downloaded ${files.size} selected file(s) from $repoId -> ${destDir.absolutePath}")
+            } catch (_: CancellationException) {
+                if (cancelFlags[repoId] == true) {
+                    files.forEach { e ->
+                        val sn = e.path.substringAfterLast("/").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        File(destDir, "$sn.part").delete()
+                    }
+                    updateState(HfDownloadState(repoId = repoId, status = HfDownloadStatus.CANCELLED))
+                } else {
+                    val prev = _downloads.value[repoId]
+                    updateState(
+                        (prev ?: HfDownloadState(repoId, HfDownloadStatus.PAUSED)).copy(
+                            status = HfDownloadStatus.PAUSED,
+                            bytesPerSec = 0L,
+                            etaSeconds = -1L,
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Selected download failed for $repoId: ${t.message}", t)
+                val prev = _downloads.value[repoId]
+                updateState(
+                    (prev ?: HfDownloadState(repoId, HfDownloadStatus.FAILED)).copy(
+                        status = HfDownloadStatus.FAILED,
+                        bytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        error = t.message ?: "Download failed",
+                    )
+                )
+            } finally {
+                jobs.remove(repoId)
+            }
+        }
+        jobs[repoId] = job
+    }
 
     fun startDownload(tree: HfRepoTree, destRoot: File) {
         if (jobs[tree.repoId]?.isActive == true) return
         cachedTrees[tree.repoId] = tree
         cachedRoots[tree.repoId] = destRoot
+        cachedSingleMode[tree.repoId] = false
         pauseFlags[tree.repoId] = false
         cancelFlags[tree.repoId] = false
 
@@ -236,7 +426,11 @@ class HfDownloadManager(
     fun resumeDownload(repoId: String) {
         val tree = cachedTrees[repoId] ?: return
         val root = cachedRoots[repoId] ?: return
-        startDownload(tree, root)
+        if (cachedSingleMode[repoId] == true) {
+            startSelectedFilesDownload(repoId, tree.files, root, singleFileMode = true)
+        } else {
+            startDownload(tree, root)
+        }
     }
 
     fun pauseDownload(repoId: String) {

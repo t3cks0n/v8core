@@ -152,4 +152,27 @@ class ModelValidatorTest {
         assertEquals("GGUF", llmModel.validation.backendTag)
         assertFalse(llmModel.validation.isValid)
     }
+
+    @Test
+    fun detectsSafetensorsAndCkptDiffusionCheckpoints() {
+        val root = temp.newFolder("sd_ckpts")
+        val st = File(root, "dreamshaper-lcm.safetensors")
+        st.writeBytes(ByteArray(51 * 1024 * 1024))
+        val ckpt = File(root, "v1-5-pruned.ckpt")
+        ckpt.writeBytes(ByteArray(51 * 1024 * 1024))
+        val tiny = File(root, "lora-tiny.safetensors")
+        tiny.writeBytes(ByteArray(10 * 1024 * 1024))
+
+        val discovered = ModelValidator.discoverModels(root, maxDepth = 4)
+        assertEquals(2, discovered.size)
+
+        val byName = discovered.associateBy { it.name }
+        assertEquals(ModelKind.DIFFUSION, byName["dreamshaper-lcm"]!!.kind)
+        assertEquals("SAFETENSORS", byName["dreamshaper-lcm"]!!.validation.backendTag)
+        assertFalse(byName["dreamshaper-lcm"]!!.validation.isValid)
+
+        assertEquals(ModelKind.DIFFUSION, byName["v1-5-pruned"]!!.kind)
+        assertEquals("CKPT", byName["v1-5-pruned"]!!.validation.backendTag)
+        assertFalse(byName["v1-5-pruned"]!!.validation.isValid)
+    }
 }

@@ -37,6 +37,7 @@ data class DiscoveredModel(
 object ModelValidator {
     private const val BYTES_PER_MB = 1024f * 1024f
     private const val MIN_GGUF_BYTES = 5L * 1024L * 1024L
+    private const val MIN_SD_CKPT_BYTES = 50L * 1024L * 1024L
     private val GGUF_IMAGE_KEYWORDS = listOf(
         "sd15", "sdxl", "flux", "lcm", "unet", "diffusion", "dreamshaper",
         "realistic", "pony", "animagine", "juggernaut", "chroma", "z-image",
@@ -93,6 +94,13 @@ object ModelValidator {
                 !child.name.startsWith(".")
             ) {
                 out.add(buildGgufModel(root, child))
+            } else if (child.isFile &&
+                (child.name.endsWith(".safetensors", ignoreCase = true) ||
+                    child.name.endsWith(".ckpt", ignoreCase = true)) &&
+                child.length() >= MIN_SD_CKPT_BYTES &&
+                !child.name.startsWith(".")
+            ) {
+                out.add(buildSdCheckpointModel(root, child))
             }
         }
     }
@@ -121,6 +129,28 @@ object ModelValidator {
                 summary = pendingMsg,
                 metadataSummary = pendingMsg,
                 backendTag = "GGUF"
+            )
+        )
+    }
+
+    private fun buildSdCheckpointModel(root: File, file: File): DiscoveredModel {
+        val extTag = if (file.name.endsWith(".safetensors", ignoreCase = true)) "SAFETENSORS" else "CKPT"
+        val sizeBytes = file.length()
+        val pendingMsg = "sd.cpp / diffusers backend pending"
+        return DiscoveredModel(
+            name = file.nameWithoutExtension,
+            relativeGroup = computeRelativeGroup(root, file),
+            kind = ModelKind.DIFFUSION,
+            path = file.absolutePath,
+            validation = ModelValidationResult(
+                isValid = false,
+                sizeBytes = sizeBytes,
+                sizeMb = sizeBytes / BYTES_PER_MB,
+                missingFiles = emptyList(),
+                mnnFileCount = 0,
+                summary = pendingMsg,
+                metadataSummary = pendingMsg,
+                backendTag = extTag
             )
         )
     }

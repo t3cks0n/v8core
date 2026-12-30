@@ -76,4 +76,56 @@ class HfHubClientTest {
 
         assertEquals("dir/my%20file.mnn", HfHubClient.encodeRepoPath("dir/my file.mnn"))
     }
+
+    @Test
+    fun formatsCompactCountsAndCleansReadmeSummary() {
+        assertEquals("38.9k", HfHubClient.formatCompactCount(38_850L))
+        assertEquals("1.3M", HfHubClient.formatCompactCount(1_250_000L))
+        assertEquals("420", HfHubClient.formatCompactCount(420L))
+
+        val readme = """
+            ---
+            license: apache-2.0
+            tags:
+              - gguf
+            ---
+            # My Model
+            [![Badge](https://img.shields.io/badge/x-y.svg)](https://example.com)
+            ![Banner](https://example.com/banner.png)
+            <div align="center">Hello</div>
+            Clean human description with [a link](https://example.com).
+        """.trimIndent()
+        val summary = HfHubClient.stripReadmeToSummary(readme)
+        assertFalse(summary.contains("license:"))
+        assertFalse(summary.contains("img.shields.io"))
+        assertFalse(summary.contains("<div"))
+        assertTrue(summary.contains("My Model"))
+        assertTrue(summary.contains("Clean human description with a link."))
+    }
+
+    @Test
+    fun parsesQuantTagsFormatsAndRepoKindClassification() {
+        assertEquals("Q4_K_M", HfHubClient.parseQuantTag("models/qwen3-1.7b-Q4_K_M.gguf"))
+        assertEquals("IQ3_XXS", HfHubClient.parseQuantTag("model.iq3_xxs.gguf"))
+        assertEquals("Q8_0", HfHubClient.parseQuantTag("hassakuModel-LCM.q8_0.gguf"))
+        assertEquals("MMPROJ", HfHubClient.detectFormatTag("mmproj-model-Q4_K_M.gguf"))
+        assertEquals("SAFETENSORS", HfHubClient.detectFormatTag("dreamshaper_v1.safetensors"))
+        assertEquals("CKPT", HfHubClient.detectFormatTag("sd-v1-5.ckpt"))
+        assertTrue(HfHubClient.isSelectableWeight("model.safetensors"))
+        assertTrue(HfHubClient.isSelectableWeight("model.ckpt"))
+        assertTrue(HfHubClient.isSelectableWeight("model.Q4_K_M.gguf"))
+        assertFalse(HfHubClient.isSelectableWeight("config.json"))
+
+        val sdTree = HfHubClient.buildRepoTree(
+            "Lykon/dreamshaper-7-lcm",
+            listOf(HfFileEntry("dreamshaper.safetensors", 2_000_000_000L))
+        )
+        assertEquals(HfRepoKind.SD_CHECKPOINT, sdTree.repoKind)
+
+        val ggufLlmTree = HfHubClient.buildRepoTree(
+            "bartowski/Qwen3-1.7B-GGUF",
+            listOf(HfFileEntry("Qwen3-1.7B-Q4_K_M.gguf", 1_000_000_000L))
+        )
+        assertEquals(HfRepoKind.GGUF_LLM, ggufLlmTree.repoKind)
+    }
 }

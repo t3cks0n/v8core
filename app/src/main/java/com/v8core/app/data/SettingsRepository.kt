@@ -37,6 +37,7 @@ class SettingsRepository(private val context: Context) {
             enableThinking = prefs[KEY_ENABLE_THINKING] ?: false,
             verboseTelemetry = prefs[KEY_VERBOSE_TELEMETRY] ?: true,
             immersiveFullscreen = prefs[KEY_IMMERSIVE_FULLSCREEN] ?: false,
+            debugServerEnabled = prefs[KEY_DEBUG_SERVER_ENABLED] ?: true,
             diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: MemoryMode.LOW_RAM).coerceIn(0, 2),
             diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 4).coerceIn(1, 20),
             diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 4),
@@ -77,6 +78,7 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_ENABLE_THINKING] = config.enableThinking
             prefs[KEY_VERBOSE_TELEMETRY] = config.verboseTelemetry
             prefs[KEY_IMMERSIVE_FULLSCREEN] = config.immersiveFullscreen
+            prefs[KEY_DEBUG_SERVER_ENABLED] = config.debugServerEnabled
             prefs[KEY_DIFF_MEMORY_MODE] = config.diffusionMemoryMode.coerceIn(0, 2)
             prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 20)
             prefs[KEY_DIFF_SAMPLER] = config.diffusionSampler.coerceIn(0, 4)
@@ -113,6 +115,7 @@ class SettingsRepository(private val context: Context) {
         val KEY_ENABLE_THINKING = booleanPreferencesKey("enable_thinking")
         val KEY_VERBOSE_TELEMETRY = booleanPreferencesKey("verbose_telemetry")
         val KEY_IMMERSIVE_FULLSCREEN = booleanPreferencesKey("immersive_fullscreen")
+        val KEY_DEBUG_SERVER_ENABLED = booleanPreferencesKey("debug_server_enabled")
         val KEY_DIFF_MEMORY_MODE = intPreferencesKey("diffusion_memory_mode")
         val KEY_DIFF_STEPS = intPreferencesKey("diffusion_steps")
         val KEY_DIFF_SAMPLER = intPreferencesKey("diffusion_sampler")

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +55,8 @@ import com.v8core.app.V8CoreApplication
 import com.v8core.app.data.ModelKind
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.ui.bench.BenchScreen
+import com.v8core.app.ui.bench.BenchViewModel
 import com.v8core.app.ui.chat.ChatScreen
 import com.v8core.app.ui.chat.ChatViewModel
 import com.v8core.app.ui.diffusion.DiffusionScreen
@@ -71,6 +75,7 @@ import kotlin.math.absoluteValue
 private enum class V8Tab {
     CHAT,
     DIFFUSION,
+    BENCH,
     MODELS
 }
 
@@ -127,6 +132,10 @@ fun V8CoreApp(app: V8CoreApplication) {
         )
     }
 
+    val benchViewModel = remember(app) {
+        BenchViewModel(app = app, scope = app.appScope)
+    }
+
     val modelsViewModel = remember(app) {
         ModelsViewModel(app = app, scope = app.appScope)
     }
@@ -137,6 +146,20 @@ fun V8CoreApp(app: V8CoreApplication) {
                 app.unloadActiveModel()
             }
         }
+    }
+
+    LaunchedEffect(app) {
+        app.navRequests.collect { targetIdx ->
+            val clamped = targetIdx.coerceIn(0, V8Tab.entries.lastIndex)
+            pagerState.animateScrollToPage(
+                page = clamped,
+                animationSpec = TabSwitchSpring
+            )
+        }
+    }
+
+    LaunchedEffect(pagerState.targetPage) {
+        app.currentTabIndex = pagerState.targetPage
     }
 
     val navigateToTab: (V8Tab) -> Unit = remember(pagerState, scope) {
@@ -181,7 +204,7 @@ fun V8CoreApp(app: V8CoreApplication) {
     ) { outerPadding ->
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 2,
+            beyondViewportPageCount = 3,
             userScrollEnabled = false,
             modifier = Modifier
                 .fillMaxSize()
@@ -220,6 +243,9 @@ fun V8CoreApp(app: V8CoreApplication) {
                         onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) }
                     )
+                    V8Tab.BENCH -> BenchScreen(
+                        viewModel = benchViewModel
+                    )
                     V8Tab.MODELS -> ModelsScreen(
                         viewModel = modelsViewModel,
                         engineMode = engineMode,
@@ -253,6 +279,7 @@ private fun CompactBottomBar(
     val items = listOf(
         Triple("Chat", Icons.Rounded.ChatBubbleOutline, Icons.Rounded.ChatBubble),
         Triple("Diffusion", Icons.Rounded.AutoAwesome, Icons.Rounded.AutoAwesome),
+        Triple("Bench", Icons.Rounded.Speed, Icons.Rounded.Speed),
         Triple("Models", Icons.Rounded.FolderOpen, Icons.Rounded.Folder),
     )
     Surface(
@@ -326,6 +353,7 @@ private fun SettingsSheetHost(
                 )
                 app.settingsRepository.save(newConfig)
                 app.latestConfig = newConfig
+                app.setDebugServerEnabled(newConfig.debugServerEnabled)
                 val active = app.activeModel.value
                 if (shouldReload && active != null && active.kind == ModelKind.LLM) {
                     modelsViewModel.reloadActiveLlm(newConfig)

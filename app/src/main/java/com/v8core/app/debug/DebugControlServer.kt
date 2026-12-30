@@ -1,0 +1,483 @@
+package com.v8core.app.debug
+
+import android.util.Log
+import com.v8core.app.V8CoreApplication
+import com.v8core.app.bench.BenchmarkConfig
+import com.v8core.app.bench.BenchmarkPhase
+import com.v8core.app.bench.BenchmarkPreset
+import com.v8core.app.bench.BenchmarkRecord
+import com.v8core.app.engine.LlmEvent
+import com.v8core.app.engine.ProcessMemory
+import com.v8core.app.engine.RuntimeConfig
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Zero-dependency loopback-only HTTP control plane for ADB forward diagnostics.
+ * Strictly binds to 127.0.0.1:19446 (never 0.0.0.0).
+ */
+class DebugControlServer(
+    private val app: V8CoreApplication,
+    private val port: Int = DEFAULT_PORT
+) {
+    private val running = AtomicBoolean(false)
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
+    private val workerPool = Executors.newCachedThreadPool { r ->
+        Thread(r, "v8core-dbg-req").apply { isDaemon = true }
+    }
+
+    val isRunning: Boolean
+        get() = running.get()
+
+    fun start() {
+        if (!running.compareAndSet(false, true)) return
+        try {
+            val ss = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
+            ss.reuseAddress = true
+            serverSocket = ss
+            Log.i(TAG, "Listening on 127.0.0.1:$port")
+            acceptThread = Thread({
+                while (running.get()) {
+                    val client = try {
+                        ss.accept()
+                    } catch (_: Throwable) {
+                        if (!running.get()) break else continue
+                    }
+                    workerPool.execute { handleClient(client) }
+                }
+            }, "v8core-dbg-accept").apply {
+                isDaemon = true
+                start()
+            }
+        } catch (t: Throwable) {
+            running.set(false)
+            Log.e(TAG, "Failed to bind 127.0.0.1:$port: ${t.message}")
+        }
+    }
+
+    fun stop() {
+        if (!running.compareAndSet(true, false)) return
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        acceptThread = null
+        Log.i(TAG, "Stopped debug control server")
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            sock.soTimeout = 120_000
+            try {
+                val input = BufferedInputStream(sock.getInputStream())
+                val request = readHttpRequest(input) ?: return
+                val (statusCode, body) = dispatch(request.method, request.path, request.query, request.body)
+                writeHttpResponse(sock.getOutputStream(), statusCode, body)
+            } catch (t: Throwable) {
+                runCatching {
+                    writeHttpResponse(
+                        sock.getOutputStream(),
+                        500,
+                        JSONObject().put("ok", false).put("error", t.message ?: "Internal error").toString()
+                    )
+                }
+            }
+        }
+    }
+
+    private fun dispatch(
+        method: String,
+        path: String,
+        query: Map<String, String>,
+        body: String
+    ): Pair<Int, String> {
+        return when {
+            method == "GET" && path == "/health" -> {
+                200 to buildHealthJson(port, android.os.Process.myPid()).toString()
+            }
+
+            method == "GET" && path == "/state" -> {
+                val models = scanLocalModels()
+                val active = app.activeModel.value
+                val workerPid = app.engine.workerPid()
+                val json = buildStateJson(
+                    tab = app.currentTabIndex,
+                    engineMode = app.engine.mode.value.name,
+                    activeModel = active?.name,
+                    workerPid = workerPid.takeIf { it > 0 },
+                    workerRssMb = if (workerPid > 0) ProcessMemory.readRssMb(workerPid) else 0,
+                    workerVszMb = if (workerPid > 0) ProcessMemory.readVmSizeMb(workerPid) else 0,
+                    appRssMb = ProcessMemory.readRssMb(),
+                    modelCount = models.size,
+                    benchRunning = app.benchmarkRunner.isRunning,
+                    config = app.latestConfig,
+                    lastError = app.engine.lastError() ?: app.benchmarkRunner.lastError.value
+                )
+                200 to json.toString()
+            }
+
+            method == "GET" && path == "/models" -> {
+                val activePath = app.activeModel.value?.path
+                val arr = JSONArray()
+                for (m in scanLocalModels()) {
+                    arr.put(
+                        JSONObject()
+                            .put("name", m.name)
+                            .put("type", m.kind.name)
+                            .put("backendTag", m.backendTag)
+                            .put("sizeMb", m.validation.sizeMb.toDouble())
+                            .put("path", m.path)
+                            .put("isActive", m.path == activePath)
+                            .put("isValid", m.validation.isValid)
+                    )
+                }
+                200 to arr.toString()
+            }
+
+            method == "POST" && path == "/nav" -> {
+                val tabIdx = parseTabIndex(query["tab"])
+                if (tabIdx == null) {
+                    400 to JSONObject().put("ok", false).put("error", "Invalid tab").toString()
+                } else {
+                    app.currentTabIndex = tabIdx
+                    app.requestNavigateTab(tabIdx)
+                    200 to JSONObject().put("ok", true).put("tab", tabIdx).toString()
+                }
+            }
+
+            method == "POST" && path == "/models/rescan" -> {
+                app.triggerModelsRefresh()
+                val count = scanLocalModels().size
+                200 to JSONObject().put("ok", true).put("count", count).toString()
+            }
+
+            method == "POST" && path == "/models/load" -> {
+                val name = query["name"]?.trim().orEmpty()
+                if (name.isEmpty()) {
+                    return 400 to JSONObject().put("ok", false).put("error", "Missing ?name=").toString()
+                }
+                val match = scanLocalModels().firstOrNull {
+                    it.name.contains(name, ignoreCase = true) && it.validation.isValid
+                } ?: return 404 to JSONObject().put("ok", false).put("error", "Model not found: $name").toString()
+
+                val ok = runBlocking { app.loadModel(match) }
+                val workerPid = app.engine.workerPid()
+                val rss = if (workerPid > 0) ProcessMemory.readRssMb(workerPid) else ProcessMemory.readRssMb()
+                val resp = JSONObject()
+                    .put("ok", ok)
+                    .put("model", match.name)
+                    .put("rssMb", rss)
+                    .put("error", if (ok) JSONObject.NULL else (app.engine.lastError() ?: "Load failed"))
+                (if (ok) 200 else 500) to resp.toString()
+            }
+
+            method == "POST" && path == "/models/unload" -> {
+                runBlocking { app.unloadActiveModel() }
+                200 to JSONObject().put("ok", true).toString()
+            }
+
+            method == "POST" && path == "/chat/send" -> {
+                val prompt = extractPrompt(query, body)
+                if (prompt.isBlank()) {
+                    return 400 to JSONObject().put("ok", false).put("error", "Missing prompt").toString()
+                }
+                val thinking = StringBuilder()
+                val answer = StringBuilder()
+                var statsJson = JSONObject()
+                var errMsg: String? = null
+                runBlocking {
+                    app.engine.generateLlm(
+                        prompt = prompt,
+                        maxNewTokens = app.latestConfig.maxNewTokens
+                    ).collect { ev ->
+                        when (ev) {
+                            is LlmEvent.ThinkingDelta -> thinking.append(ev.text)
+                            is LlmEvent.AnswerDelta -> answer.append(ev.text)
+                            is LlmEvent.ContentReplaced -> {
+                                thinking.clear(); thinking.append(ev.thinking)
+                                answer.clear(); answer.append(ev.answer)
+                            }
+                            is LlmEvent.Completed -> {
+                                val st = ev.stats
+                                statsJson = JSONObject()
+                                    .put("promptTokens", st.promptTokens)
+                                    .put("genTokens", st.generatedTokens)
+                                    .put("ppTps", st.prefillTokensPerSecond.toDouble())
+                                    .put("tgTps", st.decodeTokensPerSecond.toDouble())
+                                    .put("ttftMs", st.ttftMs)
+                                    .put("totalMs", st.totalMs)
+                                    .put("rssMb", st.rssMb)
+                                    .put("stopReason", st.stopReason.label)
+                            }
+                            is LlmEvent.Failed -> errMsg = ev.message
+                            else -> Unit
+                        }
+                    }
+                }
+                val ok = errMsg == null
+                val resp = JSONObject()
+                    .put("ok", ok)
+                    .put("thinking", thinking.toString())
+                    .put("answer", answer.toString())
+                    .put("stats", statsJson)
+                if (errMsg != null) resp.put("error", errMsg)
+                (if (ok) 200 else 500) to resp.toString()
+            }
+
+            method == "POST" && path == "/bench/run" -> {
+                val modelQuery = query["model"]?.trim().orEmpty()
+                val preset = when (query["preset"]?.lowercase()) {
+                    "std", "standard" -> BenchmarkPreset.STANDARD
+                    "heavy" -> BenchmarkPreset.HEAVY
+                    else -> BenchmarkPreset.QUICK
+                }
+                val repeats = query["repeats"]?.toIntOrNull()?.coerceIn(1, 3) ?: 1
+                val match = scanLocalModels().firstOrNull {
+                    it.validation.isValid &&
+                        !it.backendTag.equals("GGUF", ignoreCase = true) &&
+                        !it.backendTag.equals("SAFETENSORS", ignoreCase = true) &&
+                        !it.backendTag.equals("CKPT", ignoreCase = true) &&
+                        (modelQuery.isEmpty() || it.name.contains(modelQuery, ignoreCase = true))
+                } ?: return 404 to JSONObject().put("ok", false).put("error", "MNN LLM not found").toString()
+
+                val cfg = BenchmarkConfig(
+                    preset = preset,
+                    ppTarget = preset.ppTarget,
+                    tgTarget = preset.tgTarget,
+                    repeats = repeats,
+                    threads = app.latestConfig.threads,
+                    dynamicOption = app.latestConfig.dynamicOption,
+                    pinBigCores = app.latestConfig.pinBigCores
+                )
+                val beforeIds = runBlocking { app.benchmarkRepository.loadAll().map { it.id }.toSet() }
+                app.benchmarkRunner.start(listOf(match), cfg)
+
+                val deadline = System.currentTimeMillis() + 300_000L
+                while (System.currentTimeMillis() < deadline) {
+                    val phase = app.benchmarkRunner.progress.value.phase
+                    if (phase == BenchmarkPhase.DONE || phase == BenchmarkPhase.ERROR || phase == BenchmarkPhase.CANCELLED) {
+                        break
+                    }
+                    Thread.sleep(250L)
+                }
+
+                val records = runBlocking { app.benchmarkRepository.loadAll() }
+                val latest = records.firstOrNull { it.id !in beforeIds }
+                val ok = latest != null && app.benchmarkRunner.progress.value.phase == BenchmarkPhase.DONE
+                val resp = JSONObject().put("ok", ok)
+                if (latest != null) resp.put("record", recordToJson(latest))
+                else resp.put("error", app.benchmarkRunner.lastError.value ?: "Benchmark did not finish")
+                (if (ok) 200 else 500) to resp.toString()
+            }
+
+            method == "GET" && path == "/bench/results" -> {
+                val arr = JSONArray()
+                runBlocking { app.benchmarkRepository.loadAll() }.forEach { arr.put(recordToJson(it)) }
+                200 to arr.toString()
+            }
+
+            method == "POST" && path == "/settings" -> {
+                val patch = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                val cur = app.latestConfig
+                val updated = cur.copy(
+                    threads = patch.optInt("threads", cur.threads).coerceIn(1, 8),
+                    dynamicOption = if (patch.has("dynamicOption")) (if (patch.optInt("dynamicOption") == 0) 0 else 8) else cur.dynamicOption,
+                    pinBigCores = if (patch.has("pinBigCores")) patch.optBoolean("pinBigCores") else cur.pinBigCores,
+                    powerMode = patch.optString("powerMode", cur.powerMode),
+                    enableThinking = if (patch.has("enableThinking")) patch.optBoolean("enableThinking") else cur.enableThinking,
+                    verboseTelemetry = if (patch.has("verboseTelemetry")) patch.optBoolean("verboseTelemetry") else cur.verboseTelemetry,
+                    immersiveFullscreen = if (patch.has("immersiveFullscreen")) patch.optBoolean("immersiveFullscreen") else cur.immersiveFullscreen,
+                    debugServerEnabled = if (patch.has("debugServerEnabled")) patch.optBoolean("debugServerEnabled") else cur.debugServerEnabled
+                )
+                runBlocking { app.settingsRepository.save(updated) }
+                app.latestConfig = updated
+                if (!updated.debugServerEnabled) {
+                    app.setDebugServerEnabled(false)
+                }
+                200 to JSONObject().put("ok", true).put("config", configToJson(updated)).toString()
+            }
+
+            else -> 404 to JSONObject().put("ok", false).put("error", "Not found: $method $path").toString()
+        }
+    }
+
+    private fun scanLocalModels() = runBlocking {
+        val roots = app.settingsRepository.customModelRootsFlow.first()
+        app.modelRepository.scanModels(
+            customRoots = roots,
+            hasAllFilesAccess = app.hasAllFilesAccess()
+        )
+    }
+
+    private fun extractPrompt(query: Map<String, String>, body: String): String {
+        val q = query["prompt"]
+        if (!q.isNullOrBlank()) return q
+        if (body.isNotBlank()) {
+            return runCatching { JSONObject(body).optString("prompt", "") }.getOrDefault("")
+        }
+        return ""
+    }
+
+    private data class HttpRequest(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val body: String
+    )
+
+    private fun readHttpRequest(input: BufferedInputStream): HttpRequest? {
+        val headerBuf = ByteArrayOutputStream()
+        var state = 0
+        while (true) {
+            val b = input.read()
+            if (b == -1) return null
+            headerBuf.write(b)
+            state = when {
+                state == 0 && b == '\r'.code -> 1
+                state == 1 && b == '\n'.code -> 2
+                state == 2 && b == '\r'.code -> 3
+                state == 3 && b == '\n'.code -> 4
+                else -> 0
+            }
+            if (state == 4) break
+            if (headerBuf.size() > 16_384) return null
+        }
+        val headerText = headerBuf.toString("UTF-8")
+        val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val reqParts = lines[0].split(" ")
+        if (reqParts.size < 2) return null
+        val method = reqParts[0].uppercase()
+        val rawTarget = reqParts[1]
+        val path = rawTarget.substringBefore("?")
+        val query = parseQueryString(rawTarget.substringAfter("?", ""))
+
+        var contentLength = 0
+        for (i in 1 until lines.size) {
+            val idx = lines[i].indexOf(':')
+            if (idx > 0 && lines[i].substring(0, idx).equals("Content-Length", ignoreCase = true)) {
+                contentLength = lines[i].substring(idx + 1).trim().toIntOrNull()?.coerceIn(0, 1_048_576) ?: 0
+            }
+        }
+        val body = if (contentLength > 0) {
+            val bytes = ByteArray(contentLength)
+            var off = 0
+            while (off < contentLength) {
+                val n = input.read(bytes, off, contentLength - off)
+                if (n <= 0) break
+                off += n
+            }
+            String(bytes, 0, off, Charsets.UTF_8)
+        } else {
+            ""
+        }
+        return HttpRequest(method, path, query, body)
+    }
+
+    private fun writeHttpResponse(out: OutputStream, status: Int, jsonBody: String) {
+        val reason = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            else -> "Internal Server Error"
+        }
+        val bytes = jsonBody.toByteArray(Charsets.UTF_8)
+        val headers = "HTTP/1.1 $status $reason\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
+    }
+
+    companion object {
+        const val DEFAULT_PORT = 19446
+        private const val TAG = "v8core_dbg"
+
+        fun parseTabIndex(raw: String?): Int? = when (raw?.trim()?.lowercase()) {
+            "0", "chat" -> 0
+            "1", "diffusion", "sd" -> 1
+            "2", "bench", "benchmark" -> 2
+            "3", "models", "hub" -> 3
+            else -> null
+        }
+
+        fun parseQueryString(qs: String): Map<String, String> {
+            if (qs.isBlank()) return emptyMap()
+            val map = LinkedHashMap<String, String>()
+            for (pair in qs.split("&")) {
+                if (pair.isBlank()) continue
+                val k = URLDecoder.decode(pair.substringBefore("="), "UTF-8")
+                val v = URLDecoder.decode(pair.substringAfter("=", ""), "UTF-8")
+                map[k] = v
+            }
+            return map
+        }
+
+        fun buildHealthJson(port: Int, pid: Int): JSONObject =
+            JSONObject().put("ok", true).put("port", port).put("pid", pid)
+
+        fun buildStateJson(
+            tab: Int,
+            engineMode: String,
+            activeModel: String?,
+            workerPid: Int?,
+            workerRssMb: Int,
+            workerVszMb: Int,
+            appRssMb: Int,
+            modelCount: Int,
+            benchRunning: Boolean,
+            config: RuntimeConfig,
+            lastError: String?
+        ): JSONObject = JSONObject()
+            .put("tab", tab)
+            .put("engineMode", engineMode)
+            .put("activeModel", activeModel ?: JSONObject.NULL)
+            .put("workerPid", workerPid ?: JSONObject.NULL)
+            .put("workerRssMb", workerRssMb)
+            .put("workerVszMb", workerVszMb)
+            .put("appRssMb", appRssMb)
+            .put("modelCount", modelCount)
+            .put("benchRunning", benchRunning)
+            .put("config", configToJson(config))
+            .put("lastError", lastError ?: JSONObject.NULL)
+
+        fun configToJson(c: RuntimeConfig): JSONObject = JSONObject()
+            .put("threads", c.threads)
+            .put("dynamicOption", c.dynamicOption)
+            .put("pinBigCores", c.pinBigCores)
+            .put("powerMode", c.powerMode)
+            .put("enableThinking", c.enableThinking)
+            .put("verboseTelemetry", c.verboseTelemetry)
+            .put("immersiveFullscreen", c.immersiveFullscreen)
+            .put("debugServerEnabled", c.debugServerEnabled)
+            .put("maxNewTokens", c.maxNewTokens)
+
+        fun recordToJson(r: BenchmarkRecord): JSONObject = JSONObject()
+            .put("id", r.id)
+            .put("modelName", r.modelName)
+            .put("modelSizeMb", r.modelSizeMb.toDouble())
+            .put("ppTarget", r.ppTarget)
+            .put("tgTarget", r.tgTarget)
+            .put("threads", r.threads)
+            .put("dynamicOption", r.dynamicOption)
+            .put("pinBigCores", r.pinBigCores)
+            .put("loadMs", r.loadMs)
+            .put("avgPpTps", r.avgPpTps.toDouble())
+            .put("avgTgTps", r.avgTgTps.toDouble())
+            .put("avgTtftMs", r.avgTtftMs)
+            .put("peakRssMb", r.peakRssMb)
+            .put("peakVszMb", r.peakVszMb)
+    }
+}

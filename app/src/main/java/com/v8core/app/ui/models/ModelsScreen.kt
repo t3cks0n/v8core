@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,32 +38,44 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,11 +85,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -85,6 +104,10 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.hf.HfBrowseCategory
 import com.v8core.app.hf.HfDownloadState
 import com.v8core.app.hf.HfDownloadStatus
+import com.v8core.app.hf.HfFileEntry
+import com.v8core.app.hf.HfHubClient
+import com.v8core.app.hf.HfRepoDetail
+import com.v8core.app.hf.HfRepoKind
 import com.v8core.app.hf.HfRepoSummary
 import com.v8core.app.hf.HfRepoTree
 import com.v8core.app.ui.theme.AccentBlue
@@ -93,9 +116,13 @@ import com.v8core.app.ui.theme.ObsidianBg
 import com.v8core.app.ui.theme.ObsidianBorder
 import com.v8core.app.ui.theme.ObsidianCard
 import com.v8core.app.ui.theme.ObsidianCardHigh
+import com.v8core.app.ui.theme.ObsidianNav
 import com.v8core.app.ui.theme.StatusAmber
 import com.v8core.app.ui.theme.StatusGreen
 import java.util.Locale
+
+private val AccentPurple = Color(0xFFC084FC)
+private val AccentPurpleDim = Color(0xFF281A38)
 
 @Composable
 fun ModelsScreen(
@@ -116,7 +143,7 @@ fun ModelsScreen(
     var showHfSettingsDialog by remember { mutableStateOf(false) }
     var manualPathText by remember { mutableStateOf("/storage/emulated/0/") }
     var pendingImportKind by remember { mutableStateOf(ModelKind.LLM) }
-    var pendingHfTree by remember { mutableStateOf<HfRepoTree?>(null) }
+    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -147,18 +174,16 @@ fun ModelsScreen(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
-        pendingHfTree?.let { tree ->
-            pendingHfTree = null
-            viewModel.startHfDownload(tree)
-        }
+        pendingDownloadAction?.invoke()
+        pendingDownloadAction = null
     }
 
-    fun triggerHfDownload(tree: HfRepoTree) {
+    fun runWithNotifPermission(action: () -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pendingHfTree = tree
+            pendingDownloadAction = action
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            viewModel.startHfDownload(tree)
+            action()
         }
     }
 
@@ -384,19 +409,44 @@ fun ModelsScreen(
             HubModelsPane(
                 state = state,
                 isBusy = isBusy,
-                destRootLabel = viewModel.destinationRootForDownload().absolutePath,
                 onQueryChange = viewModel::updateHfQuery,
                 onSearch = viewModel::searchHub,
                 onSelectCategory = viewModel::setHfCategory,
-                onToggleInspect = viewModel::toggleInspectRepo,
-                onDownload = ::triggerHfDownload,
+                onOpenRepoDetail = viewModel::openRepoDetail,
                 onPause = viewModel::pauseHfDownload,
                 onResume = viewModel::resumeHfDownload,
-                onCancel = viewModel::cancelHfDownload,
-                findInstalled = viewModel::findInstalledForRepo,
-                onLoadInstalled = { m -> viewModel.loadModel(m, onModelLoaded) }
+                onCancel = viewModel::cancelHfDownload
             )
         }
+    }
+
+    state.hfDetailRepo?.let { repo ->
+        HfRepoDetailSheet(
+            repo = repo,
+            detail = state.hfDetails[repo.repoId],
+            loading = state.hfLoadingDetailRepoId == repo.repoId,
+            error = state.hfError,
+            downloadState = state.hfDownloads[repo.repoId],
+            installedModel = viewModel.findInstalledForRepo(repo.repoId),
+            destRootProvider = { kind -> viewModel.destinationDirForRepo(kind).absolutePath },
+            isBusy = isBusy,
+            onDismiss = viewModel::closeRepoDetail,
+            onDownloadFull = { tree ->
+                runWithNotifPermission { viewModel.startHfDownload(tree) }
+            },
+            onDownloadSelected = { repoId, kind, files, singleFileMode ->
+                runWithNotifPermission {
+                    viewModel.startHfSelectedDownload(repoId, kind, files, singleFileMode)
+                }
+            },
+            onPause = { viewModel.pauseHfDownload(repo.repoId) },
+            onResume = { viewModel.resumeHfDownload(repo.repoId) },
+            onCancel = { viewModel.cancelHfDownload(repo.repoId) },
+            onLoadInstalled = { m ->
+                viewModel.closeRepoDetail()
+                viewModel.loadModel(m, onModelLoaded)
+            }
+        )
     }
 }
 
@@ -683,17 +733,13 @@ private fun LocalModelsPane(
 private fun HubModelsPane(
     state: ModelsUiState,
     isBusy: Boolean,
-    destRootLabel: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onSelectCategory: (HfBrowseCategory) -> Unit,
-    onToggleInspect: (String) -> Unit,
-    onDownload: (HfRepoTree) -> Unit,
+    onOpenRepoDetail: (HfRepoSummary) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
-    onCancel: (String) -> Unit,
-    findInstalled: (String) -> InstalledModel?,
-    onLoadInstalled: (InstalledModel) -> Unit
+    onCancel: (String) -> Unit
 ) {
     val activeDownloads = state.hfDownloads.values.filter {
         it.status == HfDownloadStatus.QUEUED ||
@@ -815,18 +861,7 @@ private fun HubModelsPane(
             items(items = state.hfResults, key = { it.repoId }, contentType = { "hf_repo" }) { repo ->
                 HfRepoCard(
                     repo = repo,
-                    expanded = state.hfExpandedRepoId == repo.repoId,
-                    loadingTree = state.hfLoadingTreeRepoId == repo.repoId,
-                    tree = state.hfTrees[repo.repoId],
-                    downloadState = state.hfDownloads[repo.repoId],
-                    installedModel = findInstalled(repo.repoId),
-                    destRootLabel = destRootLabel,
-                    isBusy = isBusy,
-                    onToggleInspect = { onToggleInspect(repo.repoId) },
-                    onDownload = onDownload,
-                    onPause = { onPause(repo.repoId) },
-                    onResume = { onResume(repo.repoId) },
-                    onLoadInstalled = onLoadInstalled
+                    onClick = { onOpenRepoDetail(repo) }
                 )
             }
         }
@@ -897,23 +932,22 @@ private fun HfDownloadBanner(
 @Composable
 private fun HfRepoCard(
     repo: HfRepoSummary,
-    expanded: Boolean,
-    loadingTree: Boolean,
-    tree: HfRepoTree?,
-    downloadState: HfDownloadState?,
-    installedModel: InstalledModel?,
-    destRootLabel: String,
-    isBusy: Boolean,
-    onToggleInspect: () -> Unit,
-    onDownload: (HfRepoTree) -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onLoadInstalled: (InstalledModel) -> Unit
+    onClick: () -> Unit
 ) {
-    val lowerName = repo.name.lowercase()
-    val gpuOnly = lowerName.endsWith("-opencl") || lowerName.endsWith("-gpu")
+    val (badgeBg, badgeFg) = when (repo.formatHint) {
+        "MNN" -> AccentBlueDim to AccentBlue
+        "MNN SD", "SD" -> AccentPurpleDim to AccentPurple
+        "GGUF" -> Color(0xFF3A2A12) to StatusAmber
+        else -> ObsidianCardHigh to MaterialTheme.colorScheme.secondary
+    }
+    val metaParts = buildList {
+        add("↓ ${HfHubClient.formatCompactCount(repo.downloads)}")
+        add("★ ${HfHubClient.formatCompactCount(repo.likes.toLong())}")
+        if (repo.lastModified.isNotBlank()) add(repo.lastModified)
+    }.joinToString(" · ")
 
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = ObsidianCard,
         border = BorderStroke(0.5.dp, ObsidianBorder),
@@ -928,121 +962,403 @@ private fun HfRepoCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
+                Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
                     Text(
-                        if (repo.isDiffusionHint) "SD" else "LLM",
+                        text = repo.formatHint,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        color = badgeFg,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
                 if (repo.isGated) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFF3A2A12)) {
-                        Text("Gated", style = MaterialTheme.typography.labelSmall, color = StatusAmber, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                    Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFF2B1619)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFF87171), modifier = Modifier.size(10.dp))
+                            Text("Gated", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF87171))
+                        }
                     }
                 }
-                Surface(
-                    onClick = onToggleInspect,
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (expanded) AccentBlueDim else ObsidianCardHigh,
-                    modifier = Modifier.height(28.dp)
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Details",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (repo.author.isNotBlank()) {
+                    Surface(shape = RoundedCornerShape(5.dp), color = ObsidianCardHigh) {
                         Text(
-                            if (expanded) "Hide" else "Get",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (expanded) AccentBlue else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
+                            text = repo.author,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
                 }
+                Text(
+                    text = metaParts,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HfRepoDetailSheet(
+    repo: HfRepoSummary,
+    detail: HfRepoDetail?,
+    loading: Boolean,
+    error: String?,
+    downloadState: HfDownloadState?,
+    installedModel: InstalledModel?,
+    destRootProvider: (HfRepoKind) -> String,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onDownloadFull: (HfRepoTree) -> Unit,
+    onDownloadSelected: (String, HfRepoKind, List<HfFileEntry>, Boolean) -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onLoadInstalled: (InstalledModel) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val maxSheetH = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
+    var expandAbout by remember(repo.repoId) { mutableStateOf(false) }
+    val selectedPaths = remember(repo.repoId) { mutableStateListOf<String>() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianNav,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
+        val view = LocalView.current
+        (view.parent as? DialogWindowProvider)?.window?.let { dialogWindow ->
+            LaunchedEffect(dialogWindow) {
+                @Suppress("DEPRECATION")
+                dialogWindow.navigationBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                dialogWindow.statusBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dialogWindow.isNavigationBarContrastEnforced = false
+                    @Suppress("DEPRECATION")
+                    dialogWindow.isStatusBarContrastEnforced = false
+                }
+            }
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetH)
+                .navigationBarsPadding()
+        ) {
+            // Header
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = repo.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
+                    }
+                }
+                val statsLine = buildList {
+                    if (repo.author.isNotBlank()) add(repo.author)
+                    add("↓ ${HfHubClient.formatCompactCount(detail?.downloads ?: repo.downloads)}")
+                    add("★ ${HfHubClient.formatCompactCount((detail?.likes ?: repo.likes).toLong())}")
+                    if (!detail?.license.isNullOrBlank()) add(detail!!.license)
+                }.joinToString(" · ")
+                Text(
+                    text = statsLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-            Text(
-                "${repo.author} · ${repo.downloads} dl · ★ ${repo.likes} · ${repo.lastModified}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
 
-            AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
-                    if (loadingTree) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentBlue)
-                            Text("Inspecting files...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else if (tree != null) {
-                        val sizeMb = tree.totalBytes / (1024.0 * 1024.0)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                String.format(Locale.US, "%.1f MB · %d files", sizeMb, tree.files.size),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (sizeMb > 1900.0) {
-                                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFF3A2A12)) {
-                                    Text("32-bit heavy", style = MaterialTheme.typography.labelSmall, color = StatusAmber, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+            if (loading) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = AccentBlue)
+                        Text("Loading README & files...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else if (detail == null) {
+                Text(
+                    text = error ?: "Unable to fetch repository metadata.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFF87171),
+                    modifier = Modifier.padding(16.dp)
+                )
+            } else {
+                val tree = detail.tree
+                val weightFiles = remember(tree) {
+                    tree.files.filter { it.isSelectableWeight }.sortedBy { it.sizeBytes }
+                }
+                val usePicker = !tree.isMnnLlm && !tree.isMnnDiffusion && weightFiles.isNotEmpty()
+                val chosenFiles = weightFiles.filter { it.path in selectedPaths }
+                val destLabel = destRootProvider(tree.repoKind)
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Chips row
+                    item(key = "chips") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = AccentBlueDim) {
+                                Text(tree.repoKind.label, style = MaterialTheme.typography.labelSmall, color = AccentBlue, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                            }
+                            if (detail.pipelineTag.isNotBlank()) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
+                                    Text(detail.pipelineTag, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                                 }
                             }
-                            if (gpuOnly) {
-                                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFF2B1619)) {
-                                    Text("GPU/OpenCL only", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF87171), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            detail.tags.take(4).forEach { tag ->
+                                Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
+                                    Text(tag, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                                 }
                             }
                         }
-                        tree.files.take(6).forEach { f ->
-                            Text(
-                                "• ${f.path} (${String.format(Locale.US, "%.1f", f.sizeBytes / (1024.0 * 1024.0))} MB)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    }
+
+                    // About / Description card
+                    item(key = "about") {
+                        Surface(
+                            onClick = { expandAbout = !expandAbout },
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianCard,
+                            border = BorderStroke(0.5.dp, ObsidianBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("ABOUT", style = MaterialTheme.typography.labelSmall, color = AccentBlue, modifier = Modifier.weight(1f))
+                                    Text(if (expandAbout) "Less" else "More", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(
+                                    text = detail.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = if (expandAbout) 30 else 5,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        if (tree.files.size > 6) {
-                            Text("  +${tree.files.size - 6} more files", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    }
+
+                    // Destination hint
+                    item(key = "dest") {
                         Text(
-                            "→ $destRootLabel/${repo.name}",
+                            text = "→ $destLabel${if (usePicker) "/" else "/${repo.name}"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
 
-                        val activeDl = downloadState?.status == HfDownloadStatus.DOWNLOADING || downloadState?.status == HfDownloadStatus.QUEUED
-                        val pausedDl = downloadState?.status == HfDownloadStatus.PAUSED
-                        Surface(
-                            onClick = {
-                                when {
-                                    installedModel != null && !isBusy -> onLoadInstalled(installedModel)
-                                    activeDl -> onPause()
-                                    pausedDl -> onResume()
-                                    else -> onDownload(tree)
+                    if (usePicker) {
+                        item(key = "picker_hdr") {
+                            Text("SELECT QUANT / CHECKPOINT (${weightFiles.size})", style = MaterialTheme.typography.labelSmall, color = AccentBlue)
+                        }
+                        items(items = weightFiles, key = { it.path }) { f ->
+                            val isSelected = f.path in selectedPaths
+                            val gb = f.sizeBytes / (1024.0 * 1024.0 * 1024.0)
+                            val (ramLabel, ramColor) = when {
+                                gb < 1.6 -> "Safe" to StatusGreen
+                                gb <= 2.5 -> "Tight" to StatusAmber
+                                else -> "Heavy" to Color(0xFFF87171)
+                            }
+                            Surface(
+                                onClick = {
+                                    if (isSelected) selectedPaths.remove(f.path) else selectedPaths.add(f.path)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) AccentBlueDim else ObsidianCard,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.dp else 0.5.dp,
+                                    color = if (isSelected) AccentBlue else ObsidianBorder
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (isSelected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            f.quantTag?.let { q ->
+                                                Surface(shape = RoundedCornerShape(5.dp), color = ObsidianCardHigh) {
+                                                    Text(q, style = MaterialTheme.typography.labelSmall, color = StatusAmber, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                }
+                                            }
+                                            if (f.formatTag == "MMPROJ") {
+                                                Surface(shape = RoundedCornerShape(5.dp), color = AccentPurpleDim) {
+                                                    Text("MMPROJ", style = MaterialTheme.typography.labelSmall, color = AccentPurple, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                }
+                                            }
+                                            Text(
+                                                text = f.fileName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Text(
+                                            text = "${HfHubClient.formatFileSize(f.sizeBytes)} · $ramLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ramColor
+                                        )
+                                    }
                                 }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (installedModel != null) StatusGreen.copy(alpha = 0.2f) else AccentBlue,
-                            modifier = Modifier.fillMaxWidth().height(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = when {
-                                        installedModel != null -> "Installed · Load"
-                                        activeDl -> "Pause"
-                                        pausedDl -> "Resume"
-                                        tree.isGgufOnly -> "Download GGUF"
-                                        else -> "Download"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (installedModel != null) StatusGreen else Color(0xFF081426),
-                                    maxLines = 1
-                                )
                             }
                         }
+                    } else {
+                        item(key = "mnn_files") {
+                            val sizeMb = tree.totalBytes / (1024.0 * 1024.0)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${HfHubClient.formatFileSize(tree.totalBytes)} · ${tree.files.size} files",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (sizeMb > 1900.0) {
+                                        Surface(shape = RoundedCornerShape(5.dp), color = Color(0xFF3A2A12)) {
+                                            Text("32-bit heavy", style = MaterialTheme.typography.labelSmall, color = StatusAmber, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                }
+                                tree.files.take(10).forEach { f ->
+                                    Text(
+                                        "• ${f.path} (${HfHubClient.formatFileSize(f.sizeBytes)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (tree.files.size > 10) {
+                                    Text("  +${tree.files.size - 10} more files", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Active download progress strip inside detail sheet
+                downloadState?.let { dl ->
+                    if (dl.status == HfDownloadStatus.DOWNLOADING || dl.status == HfDownloadStatus.QUEUED || dl.status == HfDownloadStatus.PAUSED) {
+                        val pct = if (dl.totalBytes > 0L) (dl.downloadedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { pct },
+                                color = AccentBlue,
+                                trackColor = ObsidianCardHigh,
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${HfHubClient.formatFileSize(dl.downloadedBytes)} / ${HfHubClient.formatFileSize(dl.totalBytes)} · ${dl.status.name}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AccentBlue,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onCancel) { Text("Cancel", color = Color(0xFFF87171)) }
+                            }
+                        }
+                    }
+                }
+
+                // Sticky bottom download button
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                Surface(color = ObsidianNav, modifier = Modifier.fillMaxWidth()) {
+                    val activeDl = downloadState?.status == HfDownloadStatus.DOWNLOADING || downloadState?.status == HfDownloadStatus.QUEUED
+                    val pausedDl = downloadState?.status == HfDownloadStatus.PAUSED
+                    val btnEnabled = when {
+                        installedModel != null && !isBusy -> true
+                        activeDl || pausedDl -> true
+                        usePicker -> chosenFiles.isNotEmpty()
+                        else -> true
+                    }
+                    val btnLabel = when {
+                        installedModel != null -> "Installed · Load"
+                        activeDl -> "Pause Download"
+                        pausedDl -> "Resume Download"
+                        usePicker -> {
+                            if (chosenFiles.isEmpty()) "Select File(s) Above"
+                            else "Download Selected (${HfHubClient.formatFileSize(chosenFiles.sumOf { it.sizeBytes })})"
+                        }
+                        else -> "Download Model (${HfHubClient.formatFileSize(tree.totalBytes)})"
+                    }
+                    Button(
+                        onClick = {
+                            when {
+                                installedModel != null && !isBusy -> onLoadInstalled(installedModel)
+                                activeDl -> onPause()
+                                pausedDl -> onResume()
+                                usePicker && chosenFiles.isNotEmpty() -> onDownloadSelected(repo.repoId, tree.repoKind, chosenFiles, true)
+                                else -> onDownloadFull(tree)
+                            }
+                        },
+                        enabled = btnEnabled,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (installedModel != null) StatusGreen else AccentBlue,
+                            contentColor = Color(0xFF081426)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .height(42.dp)
+                    ) {
+                        Text(btnLabel, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                 }
             }
@@ -1060,8 +1376,9 @@ private fun CompactModelCard(
     onDelete: () -> Unit
 ) {
     val isGguf = model.backendTag == "GGUF"
-    val typeBadge = if (isGguf) {
-        "GGUF"
+    val isPendingExt = isGguf || model.backendTag == "SAFETENSORS" || model.backendTag == "CKPT"
+    val typeBadge = if (isPendingExt) {
+        model.backendTag
     } else if (model.kind == ModelKind.DIFFUSION) {
         model.autoDiffusionType?.let { DiffusionModelTypes.label(it) } ?: "SD"
     } else {
@@ -1070,7 +1387,7 @@ private fun CompactModelCard(
     val modeLabel = model.storageMode.label.lowercase(Locale.US)
     val metaLine = buildString {
         append(String.format(Locale.US, "%.1f MB", model.validation.sizeMb))
-        if (isGguf) {
+        if (isPendingExt) {
             append(" · ")
             append(if (model.kind == ModelKind.DIFFUSION) "SD" else "LLM")
             append(" · ")
@@ -1111,22 +1428,32 @@ private fun CompactModelCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(shape = RoundedCornerShape(6.dp), color = if (isGguf) Color(0xFF3A2A12) else ObsidianCardHigh) {
+                val badgeBg = when {
+                    model.backendTag == "SAFETENSORS" || model.backendTag == "CKPT" -> AccentPurpleDim
+                    isGguf -> Color(0xFF3A2A12)
+                    else -> ObsidianCardHigh
+                }
+                val badgeFg = when {
+                    model.backendTag == "SAFETENSORS" || model.backendTag == "CKPT" -> AccentPurple
+                    isGguf -> StatusAmber
+                    else -> MaterialTheme.colorScheme.secondary
+                }
+                Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
                     Text(
                         text = typeBadge,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isGguf) StatusAmber else MaterialTheme.colorScheme.secondary,
+                        color = badgeFg,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
-                val canLoad = !isGguf && model.validation.isValid && !isBusy && !isActive
+                val canLoad = !isPendingExt && model.validation.isValid && !isBusy && !isActive
                 Surface(
-                    onClick = { if (canLoad || isGguf) onLoad() },
+                    onClick = { if (canLoad || isPendingExt) onLoad() },
                     shape = RoundedCornerShape(12.dp),
                     color = when {
                         isActive -> StatusGreen.copy(alpha = 0.18f)
-                        isGguf -> ObsidianCardHigh
+                        isPendingExt -> ObsidianCardHigh
                         canLoad -> AccentBlue
                         else -> ObsidianCardHigh
                     },
@@ -1136,13 +1463,13 @@ private fun CompactModelCard(
                         Text(
                             text = when {
                                 isActive -> "Active"
-                                isGguf -> "Pending"
+                                isPendingExt -> "Pending"
                                 else -> "Load"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = when {
                                 isActive -> StatusGreen
-                                isGguf -> StatusAmber
+                                isPendingExt -> badgeFg
                                 canLoad -> Color(0xFF081426)
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },

@@ -5,6 +5,9 @@ import android.content.ComponentCallbacks2
 import android.os.Build
 import android.os.Environment
 import android.util.Log
+import com.v8core.app.bench.BenchmarkRepository
+import com.v8core.app.bench.BenchmarkRunner
+import com.v8core.app.debug.DebugControlServer
 import com.v8core.app.data.ChatRepository
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
@@ -19,8 +22,11 @@ import com.v8core.app.hf.HfHubClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -41,6 +47,18 @@ class V8CoreApplication : Application() {
         private set
     lateinit var hfDownloadManager: HfDownloadManager
         private set
+    lateinit var benchmarkRepository: BenchmarkRepository
+        private set
+    lateinit var benchmarkRunner: BenchmarkRunner
+        private set
+    lateinit var debugControlServer: DebugControlServer
+        private set
+
+    @Volatile
+    var currentTabIndex: Int = 0
+
+    private val _navRequests = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val navRequests: SharedFlow<Int> = _navRequests.asSharedFlow()
 
     @Volatile
     var latestConfig: RuntimeConfig = RuntimeConfig()
@@ -82,6 +100,15 @@ class V8CoreApplication : Application() {
             scope = appScope,
             onDownloadCompleted = { _modelsRefreshTrigger.value += 1 }
         )
+        benchmarkRepository = BenchmarkRepository(this)
+        benchmarkRunner = BenchmarkRunner(
+            context = this,
+            repository = benchmarkRepository,
+            scope = appScope,
+            unloadActiveEngine = { unloadActiveModel() },
+            onBusyChanged = { busy -> setBusy(busy) }
+        )
+        debugControlServer = DebugControlServer(this)
 
         appScope.launch {
             modelRepository.ensureDirectories()
@@ -90,6 +117,7 @@ class V8CoreApplication : Application() {
         appScope.launch {
             settingsRepository.configFlow.collect { cfg ->
                 latestConfig = cfg
+                setDebugServerEnabled(cfg.debugServerEnabled)
             }
         }
         appScope.launch {
@@ -102,6 +130,18 @@ class V8CoreApplication : Application() {
                 latestHfEndpoint = ep
             }
         }
+    }
+
+    fun requestNavigateTab(tabIndex: Int) {
+        _navRequests.tryEmit(tabIndex)
+    }
+
+    fun triggerModelsRefresh() {
+        _modelsRefreshTrigger.value += 1
+    }
+
+    fun setDebugServerEnabled(enabled: Boolean) {
+        if (enabled) debugControlServer.start() else debugControlServer.stop()
     }
 
     fun hasAllFilesAccess(): Boolean =
@@ -117,6 +157,10 @@ class V8CoreApplication : Application() {
         diffusionModelType: Int? = null,
         diffusionMemoryMode: Int? = null
     ): Boolean {
+        if (benchmarkRunner.isRunning) {
+            Log.w(TAG, "Refusing loadModel while benchmark is running")
+            return false
+        }
         _isLoadingModel.value = true
         _isBusy.value = true
         return try {

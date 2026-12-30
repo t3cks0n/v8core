@@ -278,6 +278,12 @@ fun SettingsSheet(
                         checked = draft.immersiveFullscreen,
                         onCheckedChange = { draft = draft.copy(immersiveFullscreen = it) }
                     )
+                    ToggleRow(
+                        title = "Local Debug Bridge (127.0.0.1:19446)",
+                        caption = "Loopback HTTP control for adb forward",
+                        checked = draft.debugServerEnabled,
+                        onCheckedChange = { draft = draft.copy(debugServerEnabled = it) }
+                    )
                 }
             }
 

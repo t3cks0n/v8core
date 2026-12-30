@@ -32,11 +32,14 @@ class MnnServerProcessClient(
     @Volatile private var workerPid: Int = -1
     @Volatile private var activeConnection: HttpURLConnection? = null
     @Volatile private var lastError: String? = null
+    @Volatile private var lastLoadMs: Long = 0L
     private val cancelRequested = AtomicBoolean(false)
     private val logRing = ArrayDeque<String>(LOG_RING_CAPACITY)
 
     val isRunning: Boolean
         get() = process?.isAlive == true && activePort > 0
+
+    fun lastLoadDurationMs(): Long = lastLoadMs
 
     val currentPid: Int
         get() {
@@ -55,9 +58,12 @@ class MnnServerProcessClient(
 
     suspend fun load(
         configPath: String,
-        config: RuntimeConfig
+        config: RuntimeConfig,
+        kvReuseOverride: Boolean? = null
     ): Boolean {
         unload()
+        val loadStartNs = System.nanoTime()
+        lastLoadMs = 0L
         val bin = File(context.applicationInfo.nativeLibraryDir, SERVER_LIB_NAME)
         if (!bin.exists()) {
             lastError = "Missing ${bin.absolutePath}"
@@ -71,7 +77,7 @@ class MnnServerProcessClient(
             return false
         }
 
-        val allowKvReuse = shouldUseKvReuse(configPath)
+        val allowKvReuse = kvReuseOverride ?: shouldUseKvReuse(configPath)
         val argv = buildArgv(bin.absolutePath, configPath, port, config, allowKvReuse)
         Log.i(TAG, "Starting mnn-server: ${argv.joinToString(" ")}")
 
@@ -108,10 +114,11 @@ class MnnServerProcessClient(
             return false
         }
 
+        lastLoadMs = ((System.nanoTime() - loadStartNs) / 1_000_000L).coerceAtLeast(0L)
         val livePid = currentPid
         Log.i(
             TAG,
-            "mnn-server ready on 127.0.0.1:$port pid=$livePid rss=${ProcessMemory.readRssMb(livePid)}MB vm=${ProcessMemory.readVmSizeMb(livePid)}MB"
+            "mnn-server ready on 127.0.0.1:$port pid=$livePid load=${lastLoadMs}ms rss=${ProcessMemory.readRssMb(livePid)}MB vm=${ProcessMemory.readVmSizeMb(livePid)}MB"
         )
         return true
     }
@@ -121,7 +128,8 @@ class MnnServerProcessClient(
         history: List<Pair<String, String>>,
         maxNewTokens: Int,
         config: RuntimeConfig,
-        onEvent: (LlmEvent) -> Unit
+        onEvent: (LlmEvent) -> Unit,
+        onMemSample: ((rssMb: Int, vszMb: Int) -> Unit)? = null
     ): GenerationStats {
         val port = activePort
         val proc = process
@@ -191,6 +199,9 @@ class MnnServerProcessClient(
                 inThinking -> "THINKING"
                 else -> "DECODING"
             }
+            val rssSample = ProcessMemory.readRssMb(currentPid)
+            val vszSample = ProcessMemory.readVmSizeMb(currentPid)
+            onMemSample?.invoke(rssSample, vszSample)
             onEvent(
                 LlmEvent.Progress(
                     phase = phase,
@@ -200,7 +211,7 @@ class MnnServerProcessClient(
                     elapsedMs = elapsedMs,
                     decodeTokPerSec = tokPerSec,
                     etaSec = etaSec,
-                    rssMb = ProcessMemory.readRssMb(currentPid)
+                    rssMb = rssSample
                 )
             )
         }
@@ -319,6 +330,7 @@ class MnnServerProcessClient(
         val pid = currentPid
         val rssMb = ProcessMemory.readRssMb(pid)
         val vmMb = ProcessMemory.readVmSizeMb(pid)
+        onMemSample?.invoke(rssMb, vmMb)
         val ppTps = if (prefillUs > 0L) promptTokens * 1_000_000f / prefillUs else 0f
         val tgTps = if (decodeUs > 0L) genTokens * 1_000_000f / decodeUs else 0f
         Log.i(

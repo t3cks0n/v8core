@@ -51,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -785,6 +786,59 @@ fun DiffusionScreen(
                                 }
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Fast VAE (TAESD)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = when {
+                                    state.taesdDownloading -> "Downloading ${(state.taesdProgress * 100).toInt()}%..."
+                                    state.taesdInstalled -> "TAESD 1.3 ready"
+                                    else -> "9.3 MB · ~100x faster CPU decode"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.taesdInstalled) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        if (state.taesdInstalled) {
+                            Switch(
+                                checked = state.useTaesd,
+                                onCheckedChange = viewModel::toggleUseTaesd
+                            )
+                        } else {
+                            Surface(
+                                onClick = { if (!state.taesdDownloading) viewModel.downloadTaesd() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = AccentBlueDim,
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (state.taesdDownloading) "${(state.taesdProgress * 100).toInt()}%" else "Get TAESD",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AccentBlue,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (state.taesdDownloading) {
+                        LinearProgressIndicator(
+                            progress = { state.taesdProgress.coerceIn(0f, 1f) },
+                            color = AccentBlue,
+                            trackColor = ObsidianCardHigh,
+                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                        )
                     }
 
                     if (state.isGenerating && state.latestLogLine.isNotBlank()) {

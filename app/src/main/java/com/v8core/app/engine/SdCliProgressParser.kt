@@ -85,7 +85,11 @@ object SdCliProgressParser {
             add("-b"); add(request.batchCount.coerceIn(1, 4).toString())
         }
         add("-t"); add(threads.coerceIn(1, 8).toString())
-        if (memoryMode == MemoryMode.LOW_RAM || memoryMode == MemoryMode.BALANCED) {
+        val validTaesd = request.taesdPath?.takeIf { it.isNotBlank() }
+        if (validTaesd != null) {
+            // TAESD uses minimal RAM and avoids tiling overhead.
+            add("--taesd"); add(validTaesd)
+        } else if (memoryMode == MemoryMode.LOW_RAM || memoryMode == MemoryMode.BALANCED) {
             add("--vae-tiling")
         }
         if (memoryMode == MemoryMode.LOW_RAM && supportsBatchedCfgOff) {

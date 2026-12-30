@@ -59,6 +59,9 @@ class MnnInferenceEngine(
             else -> sdClient.lastError() ?: llamaClient.lastServerError() ?: mnnClient.lastServerError()
         }
 
+    fun lastSdSamplingSec(): Float = sdClient.lastSamplingSeconds()
+    fun lastSdVaeDecodeSec(): Float = sdClient.lastVaeDecodeSeconds()
+
     fun workerPid(): Int = when {
         llamaClient.isRunning -> llamaClient.currentPid
         mnnClient.isRunning -> mnnClient.currentPid

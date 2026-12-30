@@ -16,7 +16,9 @@ data class SdCliRunUpdate(
     val secPerStep: Float,
     val etaSeconds: Int,
     val rssMb: Int,
-    val latestLogLine: String
+    val latestLogLine: String,
+    val samplingSec: Float = 0f,
+    val vaeDecodeSec: Float = 0f
 )
 
 /**
@@ -29,7 +31,12 @@ class SdCliProcessClient(
     @Volatile private var activeProcess: Process? = null
     @Volatile private var activePid: Int = -1
     @Volatile private var lastError: String? = null
+    @Volatile private var lastSamplingSec: Float = 0f
+    @Volatile private var lastVaeDecodeSec: Float = 0f
     private val cancelRequested = AtomicBoolean(false)
+
+    fun lastSamplingSeconds(): Float = lastSamplingSec
+    fun lastVaeDecodeSeconds(): Float = lastVaeDecodeSec
 
     val isRunning: Boolean
         get() = activeProcess?.isAlive == true
@@ -49,6 +56,8 @@ class SdCliProcessClient(
         cancel()
         cancelRequested.set(false)
         lastError = null
+        lastSamplingSec = 0f
+        lastVaeDecodeSec = 0f
 
         val bin = File(context.applicationInfo.nativeLibraryDir, SD_LIB_NAME)
         if (!bin.exists()) {
@@ -88,6 +97,8 @@ class SdCliProcessClient(
         var lastPct = 0
         var lastSps = 0f
         var lastEta = 0
+        var samplingDoneNs = 0L
+        var vaeStartNs = 0L
         var latestLine = "Spawning $SD_LIB_NAME (PID ${if (activePid > 0) activePid else "?"})"
 
         val memPoller = Thread({
@@ -135,20 +146,34 @@ class SdCliProcessClient(
                                     if (logRing.size >= 40) logRing.removeFirst()
                                     logRing.addLast(clean)
                                 }
+                                SAMPLE_DONE_REGEX.find(clean)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.let { sec ->
+                                    lastSamplingSec = sec
+                                    samplingDoneNs = System.nanoTime()
+                                }
+                                if (samplingDoneNs > 0L && vaeStartNs == 0L &&
+                                    (clean.contains("decode", ignoreCase = true) || clean.contains("taesd", ignoreCase = true) || clean.contains("loading 140/", ignoreCase = true))
+                                ) {
+                                    vaeStartNs = System.nanoTime()
+                                }
                                 SdCliProgressParser.parseLine(clean, request.steps)?.let { p ->
-                                    lastStep = p.step
-                                    lastPct = p.percent
-                                    if (p.secPerStep > 0f) lastSps = p.secPerStep
-                                    lastEta = p.etaSeconds
+                                    // Ignore tensor-loading bars (e.g. 686/686, 140/140) when tracking sampling steps
+                                    if (p.totalSteps <= request.steps + 2) {
+                                        lastStep = p.step
+                                        lastPct = p.percent
+                                        if (p.secPerStep > 0f) lastSps = p.secPerStep
+                                        lastEta = p.etaSeconds
+                                    }
                                     onUpdate(
                                         SdCliRunUpdate(
                                             step = lastStep,
-                                            totalSteps = p.totalSteps,
+                                            totalSteps = request.steps,
                                             percent = lastPct,
                                             secPerStep = lastSps,
                                             etaSeconds = lastEta,
                                             rssMb = ProcessMemory.readRssMb(activePid),
-                                            latestLogLine = latestLine
+                                            latestLogLine = latestLine,
+                                            samplingSec = lastSamplingSec,
+                                            vaeDecodeSec = lastVaeDecodeSec
                                         )
                                     )
                                 }
@@ -160,13 +185,17 @@ class SdCliProcessClient(
                 }
             }
             val exitCode = proc.waitFor()
+            if (samplingDoneNs > 0L) {
+                val baseNs = if (vaeStartNs > 0L) vaeStartNs else samplingDoneNs
+                lastVaeDecodeSec = ((System.nanoTime() - baseNs) / 1_000_000_000f).coerceAtLeast(0f)
+            }
             val ok = !cancelRequested.get() && exitCode == 0 && outFile.exists() && outFile.length() > 0L
             if (!ok && !cancelRequested.get()) {
                 val tail = synchronized(logRing) { logRing.takeLast(8).joinToString(" | ") }
                 lastError = "sd-cli exit=$exitCode${if (tail.isNotBlank()) ": $tail" else ""}"
                 Log.e(TAG, lastError!!)
             } else if (ok) {
-                Log.i(TAG, "sd-cli done: ${outFile.absolutePath} (${outFile.length()} B)")
+                Log.i(TAG, "sd-cli done: ${outFile.absolutePath} (${outFile.length()} B) sampling=${lastSamplingSec}s vae=${lastVaeDecodeSec}s")
             }
             return ok
         } catch (t: Throwable) {
@@ -215,5 +244,6 @@ class SdCliProcessClient(
         private const val TAG = "v8core_sd_cli"
         private const val SD_TAG = "v8core_sd"
         private const val SD_LIB_NAME = "libsd_cli.so"
+        private val SAMPLE_DONE_REGEX = Regex("""sample completed in\s+(\d+(?:\.\d+)?)\s*s""", RegexOption.IGNORE_CASE)
     }
 }

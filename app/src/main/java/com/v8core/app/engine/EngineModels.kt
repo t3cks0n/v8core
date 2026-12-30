@@ -112,7 +112,8 @@ data class DiffusionRunRequest(
     val negativePrompt: String = "",
     val batchCount: Int = 1,
     val outputFormat: String = "PNG",
-    val samplerId: Int = DiffusionSampler.LCM
+    val samplerId: Int = DiffusionSampler.LCM,
+    val taesdPath: String? = null
 )
 
 data class RuntimeConfig(
@@ -132,7 +133,8 @@ data class RuntimeConfig(
     val diffusionMemoryMode: Int = MemoryMode.LOW_RAM,
     val diffusionSteps: Int = 4,
     val diffusionSampler: Int = DiffusionSampler.LCM,
-    val diffusionModelType: Int = DiffusionModelTypes.SD_1_5
+    val diffusionModelType: Int = DiffusionModelTypes.SD_1_5,
+    val sdUseTaesd: Boolean = true
 ) {
     fun resolveUseMmap(modelSizeMb: Float): Boolean = when (mmapMode) {
         MmapMode.AUTO -> modelSizeMb >= AUTO_MMAP_THRESHOLD_MB

@@ -116,6 +116,13 @@ fun V8CoreApp(app: V8CoreApplication) {
             modelRepository = app.modelRepository,
             scope = app.appScope,
             sdUpdateFlow = app.engine.sdUpdate,
+            taesdManager = app.taesdManager,
+            taesdPathProvider = { app.resolveTaesdPath() },
+            onUseTaesdChanged = { enabled ->
+                app.appScope.launch {
+                    app.settingsRepository.save(app.latestConfig.copy(sdUseTaesd = enabled))
+                }
+            },
             onBusyChanged = { busy -> app.setBusy(busy) },
             onMemoryModeChanged = { mode ->
                 app.appScope.launch {

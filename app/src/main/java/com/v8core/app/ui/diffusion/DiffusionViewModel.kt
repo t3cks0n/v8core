@@ -63,6 +63,10 @@ data class DiffusionUiState(
     val etaSeconds: Int = 0,
     val rssMb: Int = 0,
     val elapsedSeconds: Int = 0,
+    val useTaesd: Boolean = true,
+    val taesdInstalled: Boolean = false,
+    val taesdDownloading: Boolean = false,
+    val taesdProgress: Float = 0f,
     val latestImagePath: String? = null,
     val latestLogLine: String = "",
     val previewBitmap: ImageBitmap? = null,
@@ -76,6 +80,9 @@ class DiffusionViewModel(
     private val modelRepository: ModelRepository,
     private val scope: CoroutineScope,
     private val sdUpdateFlow: StateFlow<SdCliRunUpdate?>? = null,
+    private val taesdManager: com.v8core.app.engine.TaesdManager? = null,
+    private val taesdPathProvider: () -> String? = { null },
+    private val onUseTaesdChanged: (Boolean) -> Unit = {},
     private val onBusyChanged: (Boolean) -> Unit = {},
     private val onMemoryModeChanged: (Int) -> Unit = {},
     private val onSamplerChanged: (Int) -> Unit = {},
@@ -91,6 +98,7 @@ class DiffusionViewModel(
 
     init {
         refreshHistory()
+        refreshTaesdStatus()
         if (sdUpdateFlow != null) {
             scope.launch {
                 sdUpdateFlow.collect { upd ->
@@ -116,6 +124,48 @@ class DiffusionViewModel(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    fun refreshTaesdStatus() {
+        val installed = taesdPathProvider() != null
+        _uiState.update { it.copy(taesdInstalled = installed) }
+    }
+
+    fun toggleUseTaesd(enabled: Boolean) {
+        _uiState.update { it.copy(useTaesd = enabled) }
+        onUseTaesdChanged(enabled)
+    }
+
+    fun downloadTaesd() {
+        val mgr = taesdManager ?: return
+        if (_uiState.value.taesdDownloading) return
+        _uiState.update { it.copy(taesdDownloading = true, taesdProgress = 0f, statusMessage = "Downloading TAESD 1.3...") }
+        scope.launch(ioDispatcher) {
+            val res = mgr.download { done, total ->
+                val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                _uiState.update { it.copy(taesdProgress = frac) }
+            }
+            res.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        taesdInstalled = true,
+                        taesdDownloading = false,
+                        taesdProgress = 1f,
+                        useTaesd = true,
+                        statusMessage = "TAESD 1.3 ready"
+                    )
+                }
+                onUseTaesdChanged(true)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        taesdDownloading = false,
+                        taesdProgress = 0f,
+                        statusMessage = "TAESD download failed: ${err.message}"
+                    )
                 }
             }
         }
@@ -319,6 +369,7 @@ class DiffusionViewModel(
                     val denoiseStartNs = System.nanoTime()
                     var lastStepCount = 0
 
+                    val resolvedTaesd = if (snapshot.useTaesd) taesdPathProvider() else null
                     val request = DiffusionRunRequest(
                         prompt = prompt,
                         mode = snapshot.mode,
@@ -334,7 +385,8 @@ class DiffusionViewModel(
                         negativePrompt = snapshot.negativePrompt.trim(),
                         batchCount = batch,
                         outputFormat = snapshot.outputFormat,
-                        samplerId = snapshot.samplerId
+                        samplerId = snapshot.samplerId,
+                        taesdPath = resolvedTaesd
                     )
 
                     val ok = engine.runDiffusion(request) { pct ->

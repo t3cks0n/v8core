@@ -16,6 +16,7 @@ import com.v8core.app.data.SettingsRepository
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MnnInferenceEngine
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.engine.TaesdManager
 import com.v8core.app.hf.HfDownloadManager
 import com.v8core.app.hf.HfHubClient
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,8 @@ class V8CoreApplication : Application() {
     lateinit var benchmarkRunner: BenchmarkRunner
         private set
     lateinit var debugControlServer: DebugControlServer
+        private set
+    lateinit var taesdManager: TaesdManager
         private set
 
     @Volatile
@@ -93,6 +96,7 @@ class V8CoreApplication : Application() {
             endpointProvider = { latestHfEndpoint },
             tokenProvider = { latestHfToken }
         )
+        taesdManager = TaesdManager(this, hfHubClient)
         hfDownloadManager = HfDownloadManager(
             context = this,
             client = hfHubClient,
@@ -129,6 +133,15 @@ class V8CoreApplication : Application() {
                 latestHfEndpoint = ep
             }
         }
+    }
+
+    fun resolveTaesdPath(): String? {
+        val extras = mutableListOf<File>()
+        if (hasAllFilesAccess()) {
+            extras += File(ModelRepository.DEFAULT_SHARED_ROOT)
+        }
+        modelRepository.externalModelsRoot?.let { extras += it }
+        return taesdManager.resolveTaesdPath(extras)
     }
 
     fun requestNavigateTab(tabIndex: Int) {

@@ -52,5 +52,17 @@ class SdCliProgressParserTest {
         val fast = SdCliProgressParser.buildArgv("/bin/sd", "/m.gguf", req, threads = 4, memoryMode = MemoryMode.FAST, supportsBatchedCfgOff = true)
         assertFalse(fast.contains("--vae-tiling"))
         assertFalse(fast.contains("--batched-cfg"))
+
+        val withTaesd = SdCliProgressParser.buildArgv(
+            "/bin/sd", "/m.gguf",
+            req.copy(taesdPath = "/data/user/0/com.v8core.app/files/sd_aux/taesd_decoder.safetensors"),
+            threads = 4,
+            memoryMode = MemoryMode.LOW_RAM,
+            supportsBatchedCfgOff = true
+        )
+        assertTrue(withTaesd.contains("--taesd"))
+        assertTrue(withTaesd.contains("/data/user/0/com.v8core.app/files/sd_aux/taesd_decoder.safetensors"))
+        assertFalse(withTaesd.contains("--vae-tiling"))
+        assertFalse(withTaesd.contains("--taesd-preview-only"))
     }
 }

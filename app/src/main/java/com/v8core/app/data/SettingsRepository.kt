@@ -41,7 +41,8 @@ class SettingsRepository(private val context: Context) {
             diffusionMemoryMode = (prefs[KEY_DIFF_MEMORY_MODE] ?: MemoryMode.LOW_RAM).coerceIn(0, 2),
             diffusionSteps = (prefs[KEY_DIFF_STEPS] ?: 4).coerceIn(1, 20),
             diffusionSampler = (prefs[KEY_DIFF_SAMPLER] ?: DiffusionSampler.LCM).coerceIn(0, 5),
-            diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2)
+            diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2),
+            sdUseTaesd = prefs[KEY_SD_USE_TAESD] ?: true
         )
     }
 
@@ -83,6 +84,7 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_DIFF_STEPS] = config.diffusionSteps.coerceIn(1, 20)
             prefs[KEY_DIFF_SAMPLER] = config.diffusionSampler.coerceIn(0, 5)
             prefs[KEY_DIFF_MODEL_TYPE] = config.diffusionModelType.coerceIn(0, 2)
+            prefs[KEY_SD_USE_TAESD] = config.sdUseTaesd
         }
     }
 
@@ -120,6 +122,7 @@ class SettingsRepository(private val context: Context) {
         val KEY_DIFF_STEPS = intPreferencesKey("diffusion_steps")
         val KEY_DIFF_SAMPLER = intPreferencesKey("diffusion_sampler")
         val KEY_DIFF_MODEL_TYPE = intPreferencesKey("diffusion_model_type")
+        val KEY_SD_USE_TAESD = booleanPreferencesKey("sd_use_taesd")
         val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
         val KEY_HF_TOKEN = stringPreferencesKey("hf_token")
         val KEY_HF_ENDPOINT = stringPreferencesKey("hf_endpoint")

@@ -169,11 +169,14 @@ class ModelValidatorTest {
         ckpt.writeBytes(ByteArray(51 * 1024 * 1024))
         val tiny = File(root, "lora-tiny.safetensors")
         tiny.writeBytes(ByteArray(10 * 1024 * 1024))
+        val taesd = File(root, "taesd_decoder.safetensors")
+        taesd.writeBytes(ByteArray(51 * 1024 * 1024))
 
         val discovered = ModelValidator.discoverModels(root, maxDepth = 4)
         assertEquals(2, discovered.size)
 
         val byName = discovered.associateBy { it.name }
+        assertFalse(byName.containsKey("taesd_decoder"))
         assertEquals(ModelKind.DIFFUSION, byName["dreamshaper-lcm"]!!.kind)
         assertEquals("SAFETENSORS", byName["dreamshaper-lcm"]!!.validation.backendTag)
         assertTrue(byName["dreamshaper-lcm"]!!.validation.isValid)

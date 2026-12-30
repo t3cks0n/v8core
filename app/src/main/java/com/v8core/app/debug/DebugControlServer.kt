@@ -247,6 +247,25 @@ class DebugControlServer(
                 (if (ok) 200 else 500) to resp.toString()
             }
 
+            method == "POST" && path == "/diffusion/taesd/download" -> {
+                val res = runBlocking { app.taesdManager.download() }
+                res.fold(
+                    onSuccess = { file ->
+                        200 to JSONObject()
+                            .put("ok", true)
+                            .put("path", file.absolutePath)
+                            .put("bytes", file.length())
+                            .toString()
+                    },
+                    onFailure = { err ->
+                        500 to JSONObject()
+                            .put("ok", false)
+                            .put("error", err.message ?: "TAESD download failed")
+                            .toString()
+                    }
+                )
+            }
+
             method == "POST" && path == "/diffusion/generate" -> {
                 val payload = if (body.isNotBlank()) runCatching { JSONObject(body) }.getOrNull() ?: JSONObject() else JSONObject()
                 val modelQuery = (query["model"] ?: payload.optString("model", "")).trim()
@@ -271,6 +290,9 @@ class DebugControlServer(
                 val height = (query["height"]?.toIntOrNull() ?: payload.optInt("height", 256)).coerceIn(256, 768)
                 val neg = (query["negativePrompt"] ?: payload.optString("negativePrompt", "")).trim()
                 val seed = query["seed"]?.toIntOrNull() ?: payload.optInt("seed", 42)
+                val useTaesd = if (payload.has("useTaesd")) payload.optBoolean("useTaesd", true)
+                else (query["useTaesd"]?.lowercase() != "false")
+                val resolvedTaesd = if (useTaesd) app.resolveTaesdPath() else null
                 val jobId = "sd_${System.currentTimeMillis()}"
                 val outFile = File(app.modelRepository.outputsDir, "dbg_$jobId.png")
 
@@ -281,6 +303,10 @@ class DebugControlServer(
                     .put("totalSteps", steps)
                     .put("progress", 0.0)
                     .put("elapsedSec", 0.0)
+                    .put("samplingSec", 0.0)
+                    .put("vaeDecodeSec", 0.0)
+                    .put("taesdInstalled", app.resolveTaesdPath() != null)
+                    .put("taesdUsed", resolvedTaesd != null)
                     .put("rssMb", 0)
                     .put("outputPath", outFile.absolutePath)
                     .put("outputBytes", 0L)
@@ -308,7 +334,8 @@ class DebugControlServer(
                             clipSkip = 1,
                             negativePrompt = neg,
                             batchCount = 1,
-                            samplerId = sampler
+                            samplerId = sampler,
+                            taesdPath = resolvedTaesd
                         )
                     ) { pct ->
                         val pid = app.engine.workerPid()
@@ -322,6 +349,10 @@ class DebugControlServer(
                             .put("totalSteps", steps)
                             .put("progress", pct.toDouble())
                             .put("elapsedSec", elapsed)
+                            .put("samplingSec", (upd?.samplingSec ?: 0f).toDouble())
+                            .put("vaeDecodeSec", (upd?.vaeDecodeSec ?: 0f).toDouble())
+                            .put("taesdInstalled", app.resolveTaesdPath() != null)
+                            .put("taesdUsed", resolvedTaesd != null)
                             .put("rssMb", peakRss)
                             .put("outputPath", outFile.absolutePath)
                             .put("outputBytes", if (outFile.exists()) outFile.length() else 0L)
@@ -336,6 +367,10 @@ class DebugControlServer(
                         .put("totalSteps", steps)
                         .put("progress", if (ok) 100.0 else sdJobStatus.optDouble("progress", 0.0))
                         .put("elapsedSec", elapsed)
+                        .put("samplingSec", app.engine.lastSdSamplingSec().toDouble())
+                        .put("vaeDecodeSec", app.engine.lastSdVaeDecodeSec().toDouble())
+                        .put("taesdInstalled", app.resolveTaesdPath() != null)
+                        .put("taesdUsed", resolvedTaesd != null)
                         .put("rssMb", peakRss)
                         .put("outputPath", outFile.absolutePath)
                         .put("outputBytes", bytes)
@@ -345,11 +380,14 @@ class DebugControlServer(
                     .put("ok", true)
                     .put("started", true)
                     .put("jobId", jobId)
+                    .put("taesdUsed", resolvedTaesd != null)
                     .toString()
             }
 
             method == "GET" && path == "/diffusion/status" -> {
-                200 to sdJobStatus.toString()
+                val snap = JSONObject(sdJobStatus.toString())
+                    .put("taesdInstalled", app.resolveTaesdPath() != null)
+                200 to snap.toString()
             }
 
             method == "GET" && path == "/hub/search" -> {

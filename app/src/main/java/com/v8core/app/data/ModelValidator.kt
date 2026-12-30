@@ -104,6 +104,7 @@ object ModelValidator {
             } else if (child.isFile &&
                 (child.name.endsWith(".safetensors", ignoreCase = true) ||
                     child.name.endsWith(".ckpt", ignoreCase = true)) &&
+                !child.name.contains("taesd", ignoreCase = true) &&
                 child.length() >= MIN_SD_CKPT_BYTES &&
                 !child.name.startsWith(".")
             ) {

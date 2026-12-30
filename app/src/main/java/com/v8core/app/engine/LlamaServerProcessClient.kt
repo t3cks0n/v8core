@@ -84,7 +84,8 @@ class LlamaServerProcessClient(
 
         val mmapLabel = if (config.mmapMode == MmapMode.OFF) "no-mmap" else "mmap"
         val cfgSummary = "${config.threads}T · ctx $DEFAULT_CTX · $mmapLabel"
-        val argv = buildArgv(bin.absolutePath, modelPath, port, config)
+        val rawArgv = buildArgv(bin.absolutePath, modelPath, port, config)
+        val argv = CpuAffinityHelper.wrap(rawArgv, config.pinBigCores)
         Log.i(TAG, "Starting llama-server: ${argv.joinToString(" ")}")
 
         synchronized(logRing) { logRing.clear() }

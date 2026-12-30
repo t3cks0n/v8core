@@ -54,7 +54,7 @@ data class DiffusionUiState(
     val width: Int = 512,
     val height: Int = 512,
     val useCfg: Boolean = false,
-    val cfgScale: Float = 1.5f,
+    val cfgScale: Float = 1.0f,
     val isGenerating: Boolean = false,
     val progress: Int = 0,
     val progressLabel: String = "",
@@ -149,7 +149,10 @@ class DiffusionViewModel(
     }
     fun updateSampler(samplerId: Int) {
         val clamped = samplerId.coerceIn(0, 5)
-        _uiState.update { it.copy(samplerId = clamped) }
+        _uiState.update { state ->
+            val nextCfg = if (clamped == DiffusionSampler.LCM && state.cfgScale > 1.5f) 1.0f else state.cfgScale
+            state.copy(samplerId = clamped, cfgScale = nextCfg)
+        }
         onSamplerChanged(clamped)
     }
     fun updateClipSkip(clipSkip: Int) = _uiState.update { it.copy(clipSkip = clipSkip.coerceIn(1, 3)) }

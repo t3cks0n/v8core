@@ -657,10 +657,9 @@ private fun ChatMessageItem(
                 }
 
                 if (message.content.isNotEmpty()) {
-                    Text(
+                    MarkdownText(
                         text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        modifier = Modifier.fillMaxWidth()
                     )
                 } else if (message.thinking.isBlank() && !isStreamingThinking) {
                     Text(

@@ -128,4 +128,32 @@ class HfHubClientTest {
         )
         assertEquals(HfRepoKind.GGUF_LLM, ggufLlmTree.repoKind)
     }
+
+    @Test
+    fun parsesParamSizesBuildsQueryAndFiltersCorrectly() {
+        assertEquals(0.3f, HfHubClient.parseParamSizeFromName("taobao-mnn/MNN-Pocket-0.3B")!!.first, 0.01f)
+        assertEquals("0.3B", HfHubClient.parseParamSizeFromName("taobao-mnn/MNN-Pocket-0.3B")!!.second)
+        assertEquals(1.7f, HfHubClient.parseParamSizeFromName("bartowski/Qwen3-1.7B-GGUF")!!.first, 0.01f)
+        assertEquals("E2B", HfHubClient.parseParamSizeFromName("taobao-mnn/gemma-4-E2B-it-MNN")!!.second)
+        assertEquals(2.0f, HfHubClient.parseParamSizeFromName("taobao-mnn/gemma-4-E2B-it-MNN")!!.first, 0.01f)
+        assertEquals(4.0f, HfHubClient.parseParamSizeFromName("Qwen/Qwen3-4B-GGUF")!!.first, 0.01f)
+        assertEquals(35.0f, HfHubClient.parseParamSizeFromName("Qwen/Qwen3-35B-A3B-GGUF")!!.first, 0.01f)
+        assertEquals("35B-A3B", HfHubClient.parseParamSizeFromName("Qwen/Qwen3-35B-A3B-GGUF")!!.second)
+        assertEquals(0.5f, HfHubClient.parseParamSizeFromName("org/Tiny-500M-Instruct")!!.first, 0.01f)
+
+        assertTrue(HfHubClient.matchesParamFilter(1.7f, HfParamFilter.UNDER_4B))
+        assertFalse(HfHubClient.matchesParamFilter(35.0f, HfParamFilter.UNDER_4B))
+        assertFalse(HfHubClient.matchesParamFilter(null, HfParamFilter.UNDER_4B))
+        assertTrue(HfHubClient.matchesParamFilter(null, HfParamFilter.ANY))
+
+        val ggufQs = HfHubClient.buildSearchQueryParams(HfBrowseCategory.GGUF_LLM, "", HfParamFilter.UNDER_4B, HfSortOrder.DOWNLOADS, 35)
+        assertTrue(ggufQs.contains("num_parameters=min%3A0%2Cmax%3A4B"))
+        assertTrue(ggufQs.contains("sort=downloads"))
+
+        val mnnQs = HfHubClient.buildSearchQueryParams(HfBrowseCategory.MNN, "", HfParamFilter.UNDER_4B, HfSortOrder.TRENDING, 35)
+        assertFalse(mnnQs.contains("num_parameters="))
+        assertTrue(mnnQs.contains("limit=100"))
+        assertTrue(mnnQs.contains("sort=trendingScore"))
+        assertFalse(mnnQs.contains("direction=-1"))
+    }
 }

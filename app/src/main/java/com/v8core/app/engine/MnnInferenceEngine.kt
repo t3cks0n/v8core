@@ -251,6 +251,7 @@ class MnnInferenceEngine(
             request = request,
             threads = cfg.threads,
             memoryMode = cfg.diffusionMemoryMode,
+            pinBigCores = cfg.pinBigCores,
             onUpdate = { upd ->
                 _sdUpdate.value = upd
                 onProgress(upd.percent)

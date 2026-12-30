@@ -38,6 +38,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -57,6 +59,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -108,10 +112,12 @@ import com.v8core.app.hf.HfDownloadState
 import com.v8core.app.hf.HfDownloadStatus
 import com.v8core.app.hf.HfFileEntry
 import com.v8core.app.hf.HfHubClient
+import com.v8core.app.hf.HfParamFilter
 import com.v8core.app.hf.HfRepoDetail
 import com.v8core.app.hf.HfRepoKind
 import com.v8core.app.hf.HfRepoSummary
 import com.v8core.app.hf.HfRepoTree
+import com.v8core.app.hf.HfSortOrder
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
 import com.v8core.app.ui.theme.ObsidianBg
@@ -418,6 +424,8 @@ fun ModelsScreen(
                 onQueryChange = viewModel::updateHfQuery,
                 onSearch = viewModel::searchHub,
                 onSelectCategory = viewModel::setHfCategory,
+                onSelectParamFilter = viewModel::setHfParamFilter,
+                onSelectSortOrder = viewModel::setHfSortOrder,
                 onOpenRepoDetail = viewModel::openRepoDetail,
                 onPause = viewModel::pauseHfDownload,
                 onResume = viewModel::resumeHfDownload,
@@ -820,11 +828,21 @@ private fun HubModelsPane(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onSelectCategory: (HfBrowseCategory) -> Unit,
+    onSelectParamFilter: (HfParamFilter) -> Unit,
+    onSelectSortOrder: (HfSortOrder) -> Unit,
     onOpenRepoDetail: (HfRepoSummary) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onCancel: (String) -> Unit
 ) {
+    var showParamMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    val searchPlaceholder = when (state.hfCategory) {
+        HfBrowseCategory.MNN -> "Search MNN or paste owner/repo..."
+        HfBrowseCategory.GGUF_LLM -> "Search GGUF LLMs or paste owner/repo..."
+        HfBrowseCategory.SD_IMAGE -> "Search SD / LCM / checkpoints..."
+        HfBrowseCategory.ALL -> "Search Hugging Face or paste owner/repo..."
+    }
     val activeDownloads = state.hfDownloads.values.filter {
         it.status == HfDownloadStatus.QUEUED ||
             it.status == HfDownloadStatus.DOWNLOADING ||
@@ -861,7 +879,7 @@ private fun HubModelsPane(
                     decorationBox = { inner ->
                         if (state.hfQuery.isEmpty()) {
                             Text(
-                                "Search MNN or paste owner/repo...",
+                                searchPlaceholder,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -899,6 +917,128 @@ private fun HubModelsPane(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Parameter size & Sort dropdown bar
+        item(key = "hf_filter_bar", contentType = "hf_filter_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(34.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (state.hfCategory != HfBrowseCategory.SD_IMAGE) {
+                    Box {
+                        val isActive = state.hfParamFilter != HfParamFilter.ANY
+                        Surface(
+                            onClick = { showParamMenu = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isActive) AccentBlueDim else ObsidianCardHigh,
+                            border = BorderStroke(0.5.dp, if (isActive) AccentBlue.copy(alpha = 0.6f) else ObsidianBorder),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Params: ${state.hfParamFilter.shortLabel}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isActive) AccentBlue else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    Icons.Rounded.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = if (isActive) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showParamMenu,
+                            onDismissRequest = { showParamMenu = false },
+                            containerColor = ObsidianCardHigh
+                        ) {
+                            HfParamFilter.entries.forEach { pf ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            pf.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (state.hfParamFilter == pf) AccentBlue else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    trailingIcon = if (state.hfParamFilter == pf) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp)) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        showParamMenu = false
+                                        onSelectParamFilter(pf)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+
+                Box {
+                    Surface(
+                        onClick = { showSortMenu = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = ObsidianCardHigh,
+                        border = BorderStroke(0.5.dp, ObsidianBorder),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Sort: ${state.hfSortOrder.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Icon(
+                                Icons.Rounded.ArrowDropDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false },
+                        containerColor = ObsidianCardHigh
+                    ) {
+                        HfSortOrder.entries.forEach { so ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        so.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (state.hfSortOrder == so) AccentBlue else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                trailingIcon = if (state.hfSortOrder == so) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp)) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    showSortMenu = false
+                                    onSelectSortOrder(so)
+                                }
                             )
                         }
                     }
@@ -1054,6 +1194,17 @@ private fun HfRepoCard(
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
+                }
+                repo.paramLabel?.let { pl ->
+                    Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
+                        Text(
+                            text = pl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
                 }
                 if (repo.isGated) {
                     Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFF2B1619)) {

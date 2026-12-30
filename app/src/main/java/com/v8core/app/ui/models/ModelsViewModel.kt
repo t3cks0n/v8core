@@ -10,10 +10,12 @@ import com.v8core.app.hf.HfBrowseCategory
 import com.v8core.app.hf.HfDownloadManager
 import com.v8core.app.hf.HfDownloadState
 import com.v8core.app.hf.HfFileEntry
+import com.v8core.app.hf.HfParamFilter
 import com.v8core.app.hf.HfRepoDetail
 import com.v8core.app.hf.HfRepoKind
 import com.v8core.app.hf.HfRepoSummary
 import com.v8core.app.hf.HfRepoTree
+import com.v8core.app.hf.HfSortOrder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +51,8 @@ data class ModelsUiState(
     val statusMessage: String? = null,
     // Hugging Face Hub state
     val hfCategory: HfBrowseCategory = HfBrowseCategory.MNN,
+    val hfParamFilter: HfParamFilter = HfParamFilter.UNDER_4B,
+    val hfSortOrder: HfSortOrder = HfSortOrder.DOWNLOADS,
     val hfQuery: String = "",
     val hfToken: String = "",
     val hfEndpoint: String = "https://huggingface.co",
@@ -296,6 +300,18 @@ class ModelsViewModel(
         searchHub()
     }
 
+    fun setHfParamFilter(filter: HfParamFilter) {
+        _uiState.update { it.copy(hfParamFilter = filter) }
+        initialHubLoaded = true
+        searchHub()
+    }
+
+    fun setHfSortOrder(sort: HfSortOrder) {
+        _uiState.update { it.copy(hfSortOrder = sort) }
+        initialHubLoaded = true
+        searchHub()
+    }
+
     fun saveHfSettings(token: String, endpoint: String) {
         scope.launch(Dispatchers.IO) {
             app.settingsRepository.saveHfSettings(token, endpoint)
@@ -310,7 +326,9 @@ class ModelsViewModel(
             val result = runCatching {
                 app.hfHubClient.searchModels(
                     category = snap.hfCategory,
-                    query = snap.hfQuery
+                    query = snap.hfQuery,
+                    paramFilter = snap.hfParamFilter,
+                    sortOrder = snap.hfSortOrder
                 )
             }
             result.onSuccess { list ->

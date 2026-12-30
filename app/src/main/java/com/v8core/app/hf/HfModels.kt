@@ -7,6 +7,40 @@ enum class HfBrowseCategory(val label: String) {
     ALL("All"),
 }
 
+enum class HfParamFilter(
+    val label: String,
+    val shortLabel: String,
+    val apiParam: String?,
+    val minB: Float?,
+    val maxB: Float?
+) {
+    UNDER_4B("<= 4B (Phone)", "<= 4B", "min:0,max:4B", 0f, 4.5f),
+    UNDER_1B("<= 1B", "<= 1B", "min:0,max:1B", 0f, 1.05f),
+    RANGE_1_2B("1B – 2B", "1B–2B", "min:1B,max:2B", 1.0f, 2.5f),
+    RANGE_2_4B("2B – 4B", "2B–4B", "min:2B,max:4B", 2.0f, 4.5f),
+    RANGE_4_8B("4B – 8B", "4B–8B", "min:4B,max:8B", 4.0f, 8.5f),
+    OVER_8B("8B+", "8B+", "min:8B", 8.0f, null),
+    ANY("Any size", "Any", null, null, null);
+
+    companion object {
+        fun fromKey(raw: String?): HfParamFilter = when (raw?.trim()?.lowercase()) {
+            "under_1b", "<=1b" -> UNDER_1B
+            "1_2b", "range_1_2b" -> RANGE_1_2B
+            "2_4b", "range_2_4b" -> RANGE_2_4B
+            "4_8b", "range_4_8b" -> RANGE_4_8B
+            "over_8b", "8b+" -> OVER_8B
+            "any" -> ANY
+            else -> UNDER_4B
+        }
+    }
+}
+
+enum class HfSortOrder(val label: String, val apiKey: String) {
+    DOWNLOADS("Downloads", "downloads"),
+    TRENDING("Trending", "trendingScore"),
+    LIKES("Likes", "likes"),
+}
+
 enum class HfRepoKind(val label: String) {
     MNN_LLM("MNN"),
     MNN_DIFFUSION("MNN SD"),
@@ -26,6 +60,8 @@ data class HfRepoSummary(
     val isGated: Boolean,
     val isDiffusionHint: Boolean,
     val formatHint: String = "MNN",
+    val paramBillions: Float? = null,
+    val paramLabel: String? = null,
 )
 
 data class HfFileEntry(

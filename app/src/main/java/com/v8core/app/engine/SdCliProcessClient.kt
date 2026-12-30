@@ -43,6 +43,7 @@ class SdCliProcessClient(
         request: DiffusionRunRequest,
         threads: Int,
         memoryMode: Int,
+        pinBigCores: Boolean = true,
         onUpdate: (SdCliRunUpdate) -> Unit
     ): Boolean {
         cancel()
@@ -59,7 +60,7 @@ class SdCliProcessClient(
         val outFile = File(request.outputPath)
         outFile.parentFile?.mkdirs()
 
-        val argv = SdCliProgressParser.buildArgv(
+        val rawArgv = SdCliProgressParser.buildArgv(
             binaryPath = bin.absolutePath,
             modelPath = modelPath,
             request = request,
@@ -67,6 +68,7 @@ class SdCliProcessClient(
             memoryMode = memoryMode,
             supportsBatchedCfgOff = true
         )
+        val argv = CpuAffinityHelper.wrap(rawArgv, pinBigCores)
         Log.i(TAG, "Starting sd-cli: ${argv.joinToString(" ")}")
 
         val proc = try {

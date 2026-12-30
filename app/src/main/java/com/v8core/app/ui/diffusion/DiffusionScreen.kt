@@ -484,6 +484,14 @@ fun DiffusionScreen(
                         range = 1.0f..15.0f,
                         onValueChange = { viewModel.updateCfgScale(((it * 2f).roundToInt() / 2f).coerceIn(1.0f, 15.0f)) }
                     )
+                    if (state.samplerId == DiffusionSampler.LCM && state.cfgScale > 1.05f) {
+                        Text(
+                            text = "LCM runs ~2x faster at CFG 1.0",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StatusAmber,
+                            maxLines = 1
+                        )
+                    }
 
                     // CLIP Skip pills
                     Row(

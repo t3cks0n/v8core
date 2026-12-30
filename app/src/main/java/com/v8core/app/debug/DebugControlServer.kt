@@ -12,8 +12,13 @@ import com.v8core.app.engine.EngineLoadState
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
+import com.v8core.app.hf.HfBrowseCategory
+import com.v8core.app.hf.HfParamFilter
+import com.v8core.app.hf.HfSortOrder
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +43,7 @@ class DebugControlServer(
     private val running = AtomicBoolean(false)
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
+    @Volatile private var sdJobStatus: JSONObject = JSONObject().put("running", false)
     private val workerPool = Executors.newCachedThreadPool { r ->
         Thread(r, "v8core-dbg-req").apply { isDaemon = true }
     }
@@ -248,29 +254,49 @@ class DebugControlServer(
                 if (prompt.isBlank()) {
                     return 400 to JSONObject().put("ok", false).put("error", "Missing prompt").toString()
                 }
+                if (sdJobStatus.optBoolean("running", false)) {
+                    return 409 to JSONObject().put("ok", false).put("error", "Diffusion job already running").toString()
+                }
                 val match = scanLocalModels().firstOrNull {
                     it.kind == com.v8core.app.data.ModelKind.DIFFUSION &&
                         it.validation.isValid &&
                         (modelQuery.isEmpty() || it.name.contains(modelQuery, ignoreCase = true))
                 } ?: return 404 to JSONObject().put("ok", false).put("error", "SD model not found").toString()
 
-                val steps = (query["steps"]?.toIntOrNull() ?: payload.optInt("steps", 4)).coerceIn(1, 30)
-                val cfg = (query["cfg"]?.toDoubleOrNull() ?: payload.optDouble("cfg", 1.5)).toFloat().coerceIn(1.0f, 15.0f)
                 val sampler = DiffusionSampler.fromName(query["sampler"] ?: payload.optString("sampler", "lcm"))
-                val width = (query["width"]?.toIntOrNull() ?: payload.optInt("width", 512)).coerceIn(256, 768)
-                val height = (query["height"]?.toIntOrNull() ?: payload.optInt("height", 512)).coerceIn(256, 768)
+                val defaultCfg = if (sampler == DiffusionSampler.LCM) 1.0 else 1.5
+                val steps = (query["steps"]?.toIntOrNull() ?: payload.optInt("steps", 4)).coerceIn(1, 30)
+                val cfg = (query["cfg"]?.toDoubleOrNull() ?: payload.optDouble("cfg", defaultCfg)).toFloat().coerceIn(1.0f, 15.0f)
+                val width = (query["width"]?.toIntOrNull() ?: payload.optInt("width", 256)).coerceIn(256, 768)
+                val height = (query["height"]?.toIntOrNull() ?: payload.optInt("height", 256)).coerceIn(256, 768)
                 val neg = (query["negativePrompt"] ?: payload.optString("negativePrompt", "")).trim()
                 val seed = query["seed"]?.toIntOrNull() ?: payload.optInt("seed", 42)
-                val outFile = File(app.modelRepository.outputsDir, "dbg_sd_${System.currentTimeMillis()}.png")
+                val jobId = "sd_${System.currentTimeMillis()}"
+                val outFile = File(app.modelRepository.outputsDir, "dbg_$jobId.png")
 
-                val startNs = System.nanoTime()
-                var peakRss = 0
-                val loaded = runBlocking { app.loadModel(match) }
-                if (!loaded) {
-                    return 500 to JSONObject().put("ok", false).put("error", app.engine.lastError() ?: "Load failed").toString()
-                }
-                val ok = runBlocking {
-                    app.engine.runDiffusion(
+                sdJobStatus = JSONObject()
+                    .put("running", true)
+                    .put("jobId", jobId)
+                    .put("step", 0)
+                    .put("totalSteps", steps)
+                    .put("progress", 0.0)
+                    .put("elapsedSec", 0.0)
+                    .put("rssMb", 0)
+                    .put("outputPath", outFile.absolutePath)
+                    .put("outputBytes", 0L)
+                    .put("error", JSONObject.NULL)
+
+                app.appScope.launch(Dispatchers.IO) {
+                    val startNs = System.nanoTime()
+                    var peakRss = 0
+                    val loaded = app.loadModel(match)
+                    if (!loaded) {
+                        sdJobStatus = sdJobStatus
+                            .put("running", false)
+                            .put("error", app.engine.lastError() ?: "Load failed")
+                        return@launch
+                    }
+                    val ok = app.engine.runDiffusion(
                         DiffusionRunRequest(
                             prompt = prompt,
                             outputPath = outFile.absolutePath,
@@ -284,22 +310,76 @@ class DebugControlServer(
                             batchCount = 1,
                             samplerId = sampler
                         )
-                    ) { _ ->
+                    ) { pct ->
                         val pid = app.engine.workerPid()
                         if (pid > 0) peakRss = maxOf(peakRss, ProcessMemory.readRssMb(pid))
+                        val upd = app.engine.sdUpdate.value
+                        val elapsed = (System.nanoTime() - startNs) / 1_000_000_000.0
+                        sdJobStatus = JSONObject()
+                            .put("running", true)
+                            .put("jobId", jobId)
+                            .put("step", upd?.step ?: 0)
+                            .put("totalSteps", steps)
+                            .put("progress", pct.toDouble())
+                            .put("elapsedSec", elapsed)
+                            .put("rssMb", peakRss)
+                            .put("outputPath", outFile.absolutePath)
+                            .put("outputBytes", if (outFile.exists()) outFile.length() else 0L)
+                            .put("error", JSONObject.NULL)
                     }
+                    val elapsed = (System.nanoTime() - startNs) / 1_000_000_000.0
+                    val bytes = if (outFile.exists()) outFile.length() else 0L
+                    sdJobStatus = JSONObject()
+                        .put("running", false)
+                        .put("jobId", jobId)
+                        .put("step", if (ok) steps else sdJobStatus.optInt("step", 0))
+                        .put("totalSteps", steps)
+                        .put("progress", if (ok) 100.0 else sdJobStatus.optDouble("progress", 0.0))
+                        .put("elapsedSec", elapsed)
+                        .put("rssMb", peakRss)
+                        .put("outputPath", outFile.absolutePath)
+                        .put("outputBytes", bytes)
+                        .put("error", if (ok) JSONObject.NULL else (app.engine.lastError() ?: "Diffusion failed"))
                 }
-                val elapsedSec = (System.nanoTime() - startNs) / 1_000_000_000.0
-                val bytes = if (outFile.exists()) outFile.length() else 0L
-                val resp = JSONObject()
-                    .put("ok", ok)
-                    .put("model", match.name)
-                    .put("outputPath", outFile.absolutePath)
-                    .put("bytes", bytes)
-                    .put("elapsedSec", elapsedSec)
-                    .put("peakRssMb", peakRss)
-                if (!ok) resp.put("error", app.engine.lastError() ?: "Diffusion failed")
-                (if (ok) 200 else 500) to resp.toString()
+                200 to JSONObject()
+                    .put("ok", true)
+                    .put("started", true)
+                    .put("jobId", jobId)
+                    .toString()
+            }
+
+            method == "GET" && path == "/diffusion/status" -> {
+                200 to sdJobStatus.toString()
+            }
+
+            method == "GET" && path == "/hub/search" -> {
+                val cat = when (query["category"]?.lowercase()) {
+                    "gguf", "gguf_llm" -> HfBrowseCategory.GGUF_LLM
+                    "sd", "sd_image", "image" -> HfBrowseCategory.SD_IMAGE
+                    "all" -> HfBrowseCategory.ALL
+                    else -> HfBrowseCategory.MNN
+                }
+                val pf = HfParamFilter.fromKey(query["params"])
+                val sort = when (query["sort"]?.lowercase()) {
+                    "trending" -> HfSortOrder.TRENDING
+                    "likes" -> HfSortOrder.LIKES
+                    else -> HfSortOrder.DOWNLOADS
+                }
+                val q = query["q"].orEmpty()
+                val res = runBlocking { app.hfHubClient.searchModels(cat, q, pf, sort, limit = 25) }
+                val arr = JSONArray()
+                for (r in res) {
+                    arr.put(
+                        JSONObject()
+                            .put("repoId", r.repoId)
+                            .put("paramLabel", r.paramLabel ?: JSONObject.NULL)
+                            .put("paramBillions", r.paramBillions?.toDouble() ?: JSONObject.NULL)
+                            .put("downloads", r.downloads)
+                            .put("likes", r.likes)
+                            .put("formatHint", r.formatHint)
+                    )
+                }
+                200 to arr.toString()
             }
 
             method == "POST" && path == "/bench/run" -> {

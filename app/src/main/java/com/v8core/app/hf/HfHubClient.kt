@@ -33,6 +33,96 @@ class HfHubClient(
         private val MD_IMAGE_REGEX = Regex("!\\[[^]]*]\\([^)]*\\)")
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val MD_LINK_REGEX = Regex("\\[([^]]+)]\\([^)]*\\)")
+        private val MOE_PARAM_REGEX = Regex("""(?<![A-Za-z0-9])(\d+(?:\.\d+)?)B[-_]A\d+(?:\.\d+)?B(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+        private val E_PARAM_REGEX = Regex("""(?<![A-Za-z0-9])E(\d+(?:\.\d+)?)B(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+        private val B_PARAM_REGEX = Regex("""(?<![A-Za-z0-9])(\d+(?:\.\d+)?)B(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+        private val M_PARAM_REGEX = Regex("""(?<![A-Za-z0-9])(\d{2,4})M(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+
+        fun parseParamSizeFromName(repoId: String): Pair<Float, String>? {
+            val target = repoId.substringAfter("/", repoId)
+            MOE_PARAM_REGEX.find(target)?.let { m ->
+                val total = m.groupValues[1].toFloatOrNull() ?: return@let
+                return total to m.value.uppercase(Locale.US)
+            }
+            E_PARAM_REGEX.find(target)?.let { m ->
+                val b = m.groupValues[1].toFloatOrNull() ?: return@let
+                return b to "E${m.groupValues[1]}B"
+            }
+            B_PARAM_REGEX.find(target)?.let { m ->
+                val b = m.groupValues[1].toFloatOrNull() ?: return@let
+                if (b in 0.05f..1000f) {
+                    return b to "${m.groupValues[1]}B"
+                }
+            }
+            M_PARAM_REGEX.find(target)?.let { m ->
+                val mb = m.groupValues[1].toFloatOrNull() ?: return@let
+                if (mb in 10f..999f) {
+                    return (mb / 1000f) to "${m.groupValues[1]}M"
+                }
+            }
+            return null
+        }
+
+        fun matchesParamFilter(billions: Float?, filter: HfParamFilter): Boolean {
+            if (filter == HfParamFilter.ANY) return true
+            if (billions == null) return false
+            val minOk = filter.minB == null || billions >= filter.minB
+            val maxOk = filter.maxB == null || billions <= filter.maxB
+            return minOk && maxOk
+        }
+
+        fun buildSearchQueryParams(
+            category: HfBrowseCategory,
+            query: String,
+            paramFilter: HfParamFilter,
+            sortOrder: HfSortOrder,
+            limit: Int
+        ): String {
+            val trimmed = query.trim()
+            val effectiveLimit = if (category == HfBrowseCategory.MNN && paramFilter != HfParamFilter.ANY) {
+                maxOf(limit, 100)
+            } else {
+                limit
+            }
+            val params = mutableListOf("sort=${sortOrder.apiKey}")
+            if (sortOrder == HfSortOrder.DOWNLOADS || sortOrder == HfSortOrder.LIKES) {
+                params += "direction=-1"
+            }
+            params += "limit=$effectiveLimit"
+            when (category) {
+                HfBrowseCategory.MNN -> {
+                    if (trimmed.isNotBlank()) {
+                        params += "search=${URLEncoder.encode("$trimmed MNN", "UTF-8")}"
+                    } else {
+                        params += "author=taobao-mnn"
+                    }
+                }
+                HfBrowseCategory.GGUF_LLM -> {
+                    params += "filter=gguf"
+                    params += "pipeline_tag=text-generation"
+                    if (paramFilter.apiParam != null) {
+                        params += "num_parameters=${URLEncoder.encode(paramFilter.apiParam, "UTF-8")}"
+                    }
+                    if (trimmed.isNotBlank()) {
+                        params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
+                    }
+                }
+                HfBrowseCategory.SD_IMAGE -> {
+                    params += "pipeline_tag=text-to-image"
+                    val q = if (trimmed.isNotBlank()) trimmed else "lcm"
+                    params += "search=${URLEncoder.encode(q, "UTF-8")}"
+                }
+                HfBrowseCategory.ALL -> {
+                    if (paramFilter.apiParam != null) {
+                        params += "num_parameters=${URLEncoder.encode(paramFilter.apiParam, "UTF-8")}"
+                    }
+                    if (trimmed.isNotBlank()) {
+                        params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
+                    }
+                }
+            }
+            return params.joinToString("&")
+        }
 
         fun formatCompactCount(n: Long): String = when {
             n >= 1_000_000L -> String.format(Locale.US, "%.1fM", n / 1_000_000.0)
@@ -153,6 +243,16 @@ class HfHubClient(
                 val gatedRaw = obj.opt("gated")
                 val isGated = (gatedRaw is Boolean && gatedRaw) ||
                     (gatedRaw is String && gatedRaw.isNotBlank() && gatedRaw != "false")
+                val parsedParam = parseParamSizeFromName(id) ?: run {
+                    val totalParams = obj.optJSONObject("safetensors")?.optLong("total", 0L)?.takeIf { it > 0L }
+                        ?: obj.optJSONObject("gguf")?.optLong("total", 0L)?.takeIf { it > 0L }
+                    if (totalParams != null && totalParams >= 50_000_000L) {
+                        val b = totalParams / 1_000_000_000f
+                        b to if (b >= 1f) String.format(Locale.US, "%.1fB", b).replace(".0B", "B") else "${(b * 1000).toInt()}M"
+                    } else {
+                        null
+                    }
+                }
                 out += HfRepoSummary(
                     repoId = id,
                     author = author,
@@ -164,6 +264,8 @@ class HfHubClient(
                     isGated = isGated,
                     isDiffusionHint = isDiff,
                     formatHint = formatHint,
+                    paramBillions = parsedParam?.first,
+                    paramLabel = parsedParam?.second,
                 )
             }
             return out
@@ -259,6 +361,8 @@ class HfHubClient(
     suspend fun searchModels(
         category: HfBrowseCategory,
         query: String,
+        paramFilter: HfParamFilter = HfParamFilter.UNDER_4B,
+        sortOrder: HfSortOrder = HfSortOrder.DOWNLOADS,
         limit: Int = 35,
     ): List<HfRepoSummary> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -268,48 +372,38 @@ class HfHubClient(
         }
 
         val base = endpointProvider().trimEnd('/')
-        val params = mutableListOf("sort=downloads", "direction=-1", "limit=$limit")
-        when (category) {
-            HfBrowseCategory.MNN -> {
-                if (trimmed.isNotBlank()) {
-                    params += "search=${URLEncoder.encode("$trimmed MNN", "UTF-8")}"
+        val qs = buildSearchQueryParams(category, trimmed, paramFilter, sortOrder, limit)
+        val body = httpGetWithHeaders("$base/api/models?$qs").first
+        val parsed = parseRepoSummaries(body)
+
+        val filtered = when {
+            category == HfBrowseCategory.SD_IMAGE -> parsed
+            paramFilter == HfParamFilter.ANY -> parsed
+            category == HfBrowseCategory.MNN -> parsed.filter { repo ->
+                matchesParamFilter(repo.paramBillions, paramFilter)
+            }
+            else -> parsed.filter { repo ->
+                // Filter out MoE / mis-indexed repos whose name explicitly exceeds maxB or falls below minB.
+                if (repo.paramBillions != null) {
+                    matchesParamFilter(repo.paramBillions, paramFilter)
                 } else {
-                    params += "author=taobao-mnn"
-                }
-            }
-            HfBrowseCategory.GGUF_LLM -> {
-                params += "filter=gguf"
-                params += "pipeline_tag=text-generation"
-                if (trimmed.isNotBlank()) {
-                    params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
-                }
-            }
-            HfBrowseCategory.SD_IMAGE -> {
-                params += "pipeline_tag=text-to-image"
-                val q = if (trimmed.isNotBlank()) trimmed else "lcm"
-                params += "search=${URLEncoder.encode(q, "UTF-8")}"
-            }
-            HfBrowseCategory.ALL -> {
-                if (trimmed.isNotBlank()) {
-                    params += "search=${URLEncoder.encode(trimmed, "UTF-8")}"
+                    true
                 }
             }
         }
-        val body = httpGetWithHeaders("$base/api/models?${params.joinToString("&")}").first
-        val parsed = parseRepoSummaries(body)
 
         if (category == HfBrowseCategory.SD_IMAGE && trimmed.isBlank()) {
             val extra = runCatching {
-                httpGetWithHeaders("$base/api/models?search=stable-diffusion-v1-5&sort=downloads&direction=-1&limit=10").first
+                httpGetWithHeaders("$base/api/models?search=stable-diffusion-v1-5&sort=${sortOrder.apiKey}&limit=10").first
             }.getOrNull()
             val merged = LinkedHashMap<String, HfRepoSummary>()
-            parsed.forEach { merged[it.repoId] = it }
+            filtered.forEach { merged[it.repoId] = it }
             if (extra != null) {
                 parseRepoSummaries(extra).forEach { merged.putIfAbsent(it.repoId, it) }
             }
             return@withContext merged.values.toList()
         }
-        parsed
+        filtered
     }
 
     suspend fun fetchRepoDetail(repoId: String): HfRepoDetail = withContext(Dispatchers.IO) {

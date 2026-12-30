@@ -50,14 +50,19 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +71,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,10 +93,17 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.v8core.app.data.ChatMessage
+import com.v8core.app.data.ChatRepository
+import com.v8core.app.data.ChatSession
 import com.v8core.app.engine.EngineLoadState
+import com.v8core.app.ui.components.FullscreenImageLightbox
+import com.v8core.app.ui.components.LightboxRequest
 import com.v8core.app.ui.components.ModelLoadingTelemetryCard
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
@@ -110,6 +123,7 @@ private val PowerBg = Color(0xFF2B1619)
 private val PowerFg = Color(0xFFF87171)
 private val IncognitoViolet = Color(0xFFA78BFA)
 private val IncognitoBg = Color(0xFF1F192E)
+private val LlamaAmber = Color(0xFFF59E0B)
 
 @Composable
 fun ChatScreen(
@@ -124,7 +138,8 @@ fun ChatScreen(
     onCancelLoad: () -> Unit = {},
     onUnload: () -> Unit,
     onOpenModelsTab: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onShareImagePath: (String) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -132,6 +147,10 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val isLoaded = activeLlmName != null
+    var searchQuery by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var lightbox by remember { mutableStateOf<LightboxRequest?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -153,8 +172,24 @@ fun ChatScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = ObsidianNav,
-                modifier = Modifier.width(260.dp)
+                modifier = Modifier.width(292.dp)
             ) {
+                val nowMs = remember(state.sessions) { System.currentTimeMillis() }
+                val filteredSessions = remember(state.sessions, searchQuery) {
+                    val q = searchQuery.trim().lowercase(Locale.US)
+                    if (q.isEmpty()) state.sessions
+                    else state.sessions.filter { s ->
+                        s.title.lowercase(Locale.US).contains(q) ||
+                            s.lastMessagePreview.lowercase(Locale.US).contains(q) ||
+                            (s.lastModelName?.lowercase(Locale.US)?.contains(q) == true)
+                    }
+                }
+                val grouped = remember(filteredSessions, nowMs) {
+                    val bucketOrder = listOf("TODAY", "YESTERDAY", "THIS WEEK", "OLDER")
+                    val map = filteredSessions.groupBy { ChatRepository.classifyDateBucket(it.updatedAt, nowMs) }
+                    bucketOrder.mapNotNull { b -> map[b]?.takeIf { it.isNotEmpty() }?.let { b to it } }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -164,12 +199,24 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .padding(start = 14.dp, end = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .height(50.dp)
+                            .padding(start = 14.dp, end = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Chats", style = MaterialTheme.typography.titleMedium)
+                        Text("History", style = MaterialTheme.typography.titleMedium)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianCardHigh
+                        ) {
+                            Text(
+                                text = "${state.sessions.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                         Surface(
                             onClick = {
                                 viewModel.newChat()
@@ -189,54 +236,106 @@ fun ChatScreen(
                             }
                         }
                     }
+
+                    // Slim search bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .height(36.dp)
+                            .background(ObsidianCard, RoundedCornerShape(10.dp))
+                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(AccentBlue),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search chats or models...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                inner()
+                            }
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(22.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
                     HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
                     LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        items(
-                            items = state.sessions,
-                            key = { it.id },
-                            contentType = { "drawer_session" }
-                        ) { session ->
-                            val selected = session.id == state.activeSession.id
-                            Surface(
-                                onClick = {
-                                    viewModel.selectSession(session.id)
-                                    scope.launch { drawerState.close() }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) AccentBlueDim else Color.Transparent,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(38.dp)
-                                        .padding(start = 10.dp, end = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = session.title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (selected) AccentBlue else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = { viewModel.deleteSession(session.id) },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
+                        for ((bucket, bucketSessions) in grouped) {
+                            item(key = "hdr_$bucket", contentType = "date_hdr") {
+                                Text(
+                                    text = bucket,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(
+                                items = bucketSessions,
+                                key = { it.id },
+                                contentType = { "drawer_session" }
+                            ) { session ->
+                                HistorySessionCard(
+                                    session = session,
+                                    selected = session.id == state.activeSession.id,
+                                    nowMs = nowMs,
+                                    onSelect = {
+                                        viewModel.selectSession(session.id)
+                                        scope.launch { drawerState.close() }
+                                    },
+                                    onRename = {
+                                        renameTarget = session
+                                        renameDraft = session.title
+                                    },
+                                    onExport = {
+                                        val md = viewModel.exportSessionMarkdown(session.id)
+                                        clipboard.setText(AnnotatedString(md))
+                                        scope.launch { drawerState.close() }
+                                        viewModel.appendSystemNotice("/export", "Copied **${session.title}** (${md.length} chars) to clipboard.")
+                                    },
+                                    onDelete = { viewModel.deleteSession(session.id) }
+                                )
+                            }
+                        }
+                        if (grouped.isEmpty()) {
+                            item(key = "empty_search") {
+                                Text(
+                                    text = "No matching chats.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
                         }
                     }
@@ -473,7 +572,16 @@ fun ChatScreen(
                             inMemoryBitmap = state.incognitoThumbnails[message.id],
                             isStreamingThinking = isActiveStreamingThinking,
                             verboseDefault = verboseTelemetry,
-                            onCopy = { text -> clipboard.setText(AnnotatedString(text)) }
+                            onCopy = { text -> clipboard.setText(AnnotatedString(text)) },
+                            onOpenImage = { bmp, path ->
+                                lightbox = LightboxRequest(
+                                    bitmap = bmp,
+                                    imagePath = path,
+                                    title = "Chat Attachment",
+                                    subtitle = if (path == null) "RAM only" else null,
+                                    canShare = !path.isNullOrBlank() && !state.isIncognito
+                                )
+                            }
                         )
                     }
                 }
@@ -491,12 +599,83 @@ fun ChatScreen(
                 onAttachImage = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
+                onPreviewPendingImage = { pending ->
+                    lightbox = LightboxRequest(
+                        bitmap = pending.previewBitmap,
+                        imagePath = pending.thumbnailPath.takeIf { it.isNotBlank() },
+                        title = "Attached Image",
+                        subtitle = "${pending.maxEdgePx}px · Ready",
+                        canShare = false
+                    )
+                },
                 onClearPendingImage = viewModel::clearPendingImage,
+                onExecuteSlashCommand = { spec ->
+                    if (spec.autoExecute) {
+                        viewModel.executeSlashCommand(spec.command)
+                    } else {
+                        viewModel.updateInput("${spec.command} ")
+                    }
+                },
                 onResetKv = viewModel::resetKvCache,
                 onSend = { viewModel.sendMessage() },
                 onStop = viewModel::stopGeneration
             )
         }
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = ObsidianNav,
+            title = { Text("Rename chat", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianCard, RoundedCornerShape(10.dp))
+                        .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    BasicTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(AccentBlue),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.renameSession(target.id, renameDraft)
+                        renameTarget = null
+                    }
+                ) { Text("Save", color = AccentBlue) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
+    }
+
+    lightbox?.let { req ->
+        val shareAction: (() -> Unit)? = if (req.canShare && !req.imagePath.isNullOrBlank()) {
+            { onShareImagePath(req.imagePath) }
+        } else {
+            null
+        }
+        FullscreenImageLightbox(
+            bitmap = req.bitmap,
+            imagePath = req.imagePath,
+            title = req.title,
+            subtitle = req.subtitle,
+            onShare = shareAction,
+            onDismiss = { lightbox = null }
+        )
     }
 }
 
@@ -616,6 +795,139 @@ private fun ChatTopBar(
 }
 
 @Composable
+private fun HistorySessionCard(
+    session: ChatSession,
+    selected: Boolean,
+    nowMs: Long,
+    onSelect: () -> Unit,
+    onRename: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val backendColor = when {
+        session.lastModelBackend.equals("llama.cpp", ignoreCase = true) -> LlamaAmber
+        session.lastModelBackend.equals("MNN", ignoreCase = true) -> AccentBlue
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        onClick = onSelect,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) AccentBlueDim.copy(alpha = 0.55f) else ObsidianCard,
+        border = BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) AccentBlue else ObsidianBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = session.title.ifBlank { "New Chat" },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = ChatRepository.formatSessionTime(session.updatedAt, nowMs),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Session options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = ObsidianCardHigh
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename", style = MaterialTheme.typography.bodySmall) },
+                            onClick = { menuExpanded = false; onRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export Markdown", style = MaterialTheme.typography.bodySmall) },
+                            onClick = { menuExpanded = false; onExport() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", style = MaterialTheme.typography.bodySmall, color = PowerFg) },
+                            onClick = { menuExpanded = false; onDelete() }
+                        )
+                    }
+                }
+            }
+            if (session.lastMessagePreview.isNotBlank()) {
+                Text(
+                    text = session.lastMessagePreview,
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                session.lastModelName?.takeIf { it.isNotBlank() }?.let { rawModel ->
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = ObsidianBg,
+                        border = BorderStroke(0.5.dp, ObsidianBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(backendColor))
+                            Text(
+                                text = ChatRepository.shortenModelName(rawModel),
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "${session.messageCount} msgs",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                if (session.hasImages) {
+                    Icon(
+                        Icons.Rounded.Image,
+                        contentDescription = "Contains images",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CompactChatComposer(
     text: String,
     onTextChange: (String) -> Unit,
@@ -626,11 +938,17 @@ private fun CompactChatComposer(
     pendingImage: PendingChatImage?,
     isEncodingImage: Boolean,
     onAttachImage: () -> Unit,
+    onPreviewPendingImage: (PendingChatImage) -> Unit,
     onClearPendingImage: () -> Unit,
+    onExecuteSlashCommand: (SlashCommandSpec) -> Unit,
     onResetKv: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val slashSuggestions = remember(text) {
+        if (text.startsWith("/") && !text.contains("\n")) ChatSlashCommands.filterSlashCommands(text)
+        else emptyList()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -638,6 +956,46 @@ private fun CompactChatComposer(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        AnimatedVisibility(visible = slashSuggestions.isNotEmpty() && !isGenerating) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianCard,
+                border = BorderStroke(0.5.dp, ObsidianBorder),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp)
+            ) {
+                LazyColumn(
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    items(slashSuggestions, key = { it.command }) { spec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onExecuteSlashCommand(spec) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = spec.command,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentBlue,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = spec.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (pendingImage != null) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -650,7 +1008,7 @@ private fun CompactChatComposer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val bmp = remember(pendingImage.thumbnailPath) {
+                    val bmp = remember(pendingImage.thumbnailPath, pendingImage.previewBitmap) {
                         pendingImage.previewBitmap?.asImageBitmap()
                     }
                     if (bmp != null) {
@@ -661,13 +1019,15 @@ private fun CompactChatComposer(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(8.dp))
+                                .clickable { onPreviewPendingImage(pendingImage) }
                         )
                     } else {
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(ObsidianCardHigh),
+                                .background(ObsidianCardHigh)
+                                .clickable { onPreviewPendingImage(pendingImage) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -745,7 +1105,7 @@ private fun CompactChatComposer(
                     BasicTextField(
                         value = text,
                         onValueChange = onTextChange,
-                        enabled = isLoaded && !isGenerating,
+                        enabled = !isGenerating,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
@@ -756,9 +1116,9 @@ private fun CompactChatComposer(
                             if (text.isEmpty()) {
                                 Text(
                                     text = when {
-                                        !isLoaded -> "Load a model first"
+                                        !isLoaded -> "Load a model or type /help..."
                                         isIncognito -> "Ask privately (not saved)..."
-                                        else -> "Message..."
+                                        else -> "Message or /help..."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -770,7 +1130,9 @@ private fun CompactChatComposer(
                         },
                     )
                     Spacer(Modifier.width(4.dp))
-                    val canSend = isLoaded && text.isNotBlank()
+                    val trimmed = text.trim()
+                    val isSlashReady = trimmed.startsWith("/") && trimmed.length > 1
+                    val canSend = isSlashReady || (isLoaded && (trimmed.isNotEmpty() || pendingImage != null))
                     Surface(
                         onClick = { if (isGenerating) onStop() else if (canSend) onSend() },
                         shape = CircleShape,
@@ -802,7 +1164,8 @@ private fun ChatMessageItem(
     inMemoryBitmap: android.graphics.Bitmap? = null,
     isStreamingThinking: Boolean,
     verboseDefault: Boolean,
-    onCopy: (String) -> Unit
+    onCopy: (String) -> Unit,
+    onOpenImage: (android.graphics.Bitmap?, String?) -> Unit = { _, _ -> }
 ) {
     val isUser = message.role == "user"
     var thinkingExpanded by remember(message.id) { mutableStateOf(false) }
@@ -810,6 +1173,44 @@ private fun ChatMessageItem(
 
     LaunchedEffect(isStreamingThinking) {
         if (isStreamingThinking) thinkingExpanded = true
+    }
+
+    if (message.isSystemNotice) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = ObsidianNav,
+            border = BorderStroke(0.5.dp, AccentBlue.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = message.modelName ?: "Command",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AccentBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = ChatRepository.formatClockTime(message.timestampMs),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                MarkdownText(text = message.content, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        return
     }
 
     if (isUser) {
@@ -848,6 +1249,7 @@ private fun ChatMessageItem(
                                 .heightIn(max = 160.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                                .clickable { onOpenImage(inMemoryBitmap, message.imagePath) }
                         )
                     }
                     Text(
@@ -859,6 +1261,16 @@ private fun ChatMessageItem(
             }
         }
     } else {
+        val backendDotColor = when {
+            message.modelBackend.equals("llama.cpp", ignoreCase = true) -> LlamaAmber
+            message.modelBackend.equals("MNN", ignoreCase = true) -> AccentBlue
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        }
+        val backendPill = when {
+            message.modelBackend.equals("llama.cpp", ignoreCase = true) -> "GGUF"
+            message.modelBackend.equals("MNN", ignoreCase = true) -> "MNN"
+            else -> null
+        }
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = ObsidianCard,
@@ -869,6 +1281,47 @@ private fun ChatMessageItem(
                 modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Model attribution + timestamp header
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(backendDotColor)
+                    )
+                    Text(
+                        text = message.modelName?.takeIf { it.isNotBlank() } ?: "Assistant",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (backendPill != null) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = backendDotColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = backendPill,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp,
+                                color = backendDotColor,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = ChatRepository.formatClockTime(message.timestampMs),
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (message.thinking.isNotBlank() || isStreamingThinking) {
                     ChainOfThoughtCard(
                         text = message.thinking,

@@ -80,6 +80,8 @@ import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.MemoryMode
 import com.v8core.app.engine.SdPreviewMode
+import com.v8core.app.ui.components.FullscreenImageLightbox
+import com.v8core.app.ui.components.LightboxRequest
 import com.v8core.app.ui.components.PrecisionSlider
 import com.v8core.app.ui.theme.AccentBlue
 import com.v8core.app.ui.theme.AccentBlueDim
@@ -126,6 +128,7 @@ fun DiffusionScreen(
     val context = LocalContext.current
     var showAdvanced by remember { mutableStateOf(false) }
     var showNegative by remember { mutableStateOf(false) }
+    var lightbox by remember { mutableStateOf<LightboxRequest?>(null) }
 
     LaunchedEffect(activeDiffusionModel?.id) {
         viewModel.syncWithActiveModel(activeDiffusionModel)
@@ -322,7 +325,18 @@ fun DiffusionScreen(
                             .height(184.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(ObsidianCard)
-                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(14.dp)),
+                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .clickable(enabled = !state.isGenerating) {
+                                lightbox = LightboxRequest(
+                                    bitmap = if (state.isIncognito) viewModel.currentIncognitoBitmap() else null,
+                                    imagePath = if (!state.isIncognito) state.latestImagePath else null,
+                                    title = state.selectedGalleryItem?.displayName
+                                        ?: activeDiffusionModel?.name
+                                        ?: "Diffusion Output",
+                                    subtitle = if (state.isIncognito) "RAM only · $resLabel" else resLabel,
+                                    canShare = !state.isIncognito && state.selectedGalleryItem != null
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         androidx.compose.animation.Crossfade(
@@ -1115,6 +1129,21 @@ fun DiffusionScreen(
                 }
             }
         }
+    }
+    lightbox?.let { req ->
+        val shareHandler: (() -> Unit)? = if (req.canShare && state.selectedGalleryItem != null) {
+            { onShareGalleryItem(state.selectedGalleryItem!!) }
+        } else {
+            null
+        }
+        FullscreenImageLightbox(
+            bitmap = req.bitmap,
+            imagePath = req.imagePath,
+            title = req.title,
+            subtitle = req.subtitle,
+            onShare = shareHandler,
+            onDismiss = { lightbox = null }
+        )
     }
 }
 

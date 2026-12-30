@@ -118,6 +118,8 @@ class DiffusionViewModel(
     private var timerJob: Job? = null
     @Volatile private var incognitoRawBitmap: Bitmap? = null
 
+    fun currentIncognitoBitmap(): Bitmap? = incognitoRawBitmap
+
     init {
         refreshHistory()
         refreshGallery()

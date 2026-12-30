@@ -93,6 +93,7 @@ class V8CoreApplication : Application() {
     val diffusionIncognito = MutableStateFlow(false)
     val burnChatSignal = MutableSharedFlow<Int>(extraBufferCapacity = 4)
     val burnDiffusionSignal = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    @Volatile var slashCommandHandler: ((String) -> String)? = null
 
     override fun onCreate() {
         super.onCreate()

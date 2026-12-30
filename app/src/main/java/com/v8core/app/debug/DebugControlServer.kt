@@ -6,6 +6,9 @@ import com.v8core.app.bench.BenchmarkConfig
 import com.v8core.app.bench.BenchmarkPhase
 import com.v8core.app.bench.BenchmarkPreset
 import com.v8core.app.bench.BenchmarkRecord
+import com.v8core.app.data.ChatMessage
+import com.v8core.app.data.ChatRepository
+import com.v8core.app.data.ChatSession
 import com.v8core.app.engine.DiffusionRunRequest
 import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.EngineLoadState
@@ -14,6 +17,7 @@ import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.engine.SdPreviewMode
 import com.v8core.app.service.InferenceForegroundService
+import com.v8core.app.ui.chat.ChatSlashCommands
 import com.v8core.app.util.ChatImageEncoder
 import java.util.UUID
 import com.v8core.app.hf.HfBrowseCategory
@@ -260,13 +264,59 @@ class DebugControlServer(
                     .toString()
             }
 
+            method == "GET" && path == "/chat/sessions" -> {
+                val nowMs = System.currentTimeMillis()
+                val sessions = app.chatRepository.listSessions()
+                val arr = JSONArray()
+                for (s in sessions) {
+                    arr.put(
+                        JSONObject()
+                            .put("id", s.id)
+                            .put("title", s.title)
+                            .put("updatedAtMs", s.updatedAtMs)
+                            .put("dateBucket", ChatRepository.classifyDateBucket(s.updatedAtMs, nowMs))
+                            .put("lastModelName", s.lastModelName ?: JSONObject.NULL)
+                            .put("lastModelBackend", s.lastModelBackend ?: JSONObject.NULL)
+                            .put("messageCount", s.messageCount)
+                            .put("hasImages", s.hasImages)
+                            .put("preview", s.lastMessagePreview)
+                    )
+                }
+                200 to arr.toString()
+            }
+
+            method == "POST" && path == "/chat/command" -> {
+                val payload = if (body.isNotBlank()) runCatching { JSONObject(body) }.getOrNull() ?: JSONObject() else JSONObject()
+                val cmd = (query["cmd"] ?: query["command"] ?: payload.optString("command", payload.optString("cmd", ""))).trim()
+                if (cmd.isBlank() || !cmd.startsWith("/")) {
+                    return 400 to JSONObject().put("ok", false).put("error", "Missing slash command").toString()
+                }
+                val output = app.slashCommandHandler?.invoke(cmd) ?: ChatSlashCommands.buildHelpMarkdown()
+                200 to JSONObject()
+                    .put("ok", true)
+                    .put("command", cmd)
+                    .put("output", output)
+                    .toString()
+            }
+
             method == "POST" && path == "/chat/send" -> {
                 val payload = if (body.isNotBlank()) runCatching { JSONObject(body) }.getOrNull() ?: JSONObject() else JSONObject()
                 val prompt = extractPrompt(query, body)
                 if (prompt.isBlank()) {
                     return 400 to JSONObject().put("ok", false).put("error", "Missing prompt").toString()
                 }
+                if (ChatSlashCommands.parseSlashCommand(prompt) != null) {
+                    val output = app.slashCommandHandler?.invoke(prompt) ?: ChatSlashCommands.buildHelpMarkdown()
+                    return 200 to JSONObject()
+                        .put("ok", true)
+                        .put("command", prompt)
+                        .put("output", output)
+                        .toString()
+                }
                 val isIncognitoTurn = app.chatIncognito.value || payload.optBoolean("incognito", false)
+                val activeModel = app.activeModel.value
+                val attrModelName = activeModel?.name
+                val attrModelBackend = activeModel?.let { ChatRepository.backendFromTag(it.backendTag) }
                 val imagePath = (query["imagePath"] ?: payload.optString("imagePath", "")).trim()
                 val imageB64 = if (imagePath.isNotBlank()) {
                     if (isIncognitoTurn) {
@@ -314,10 +364,37 @@ class DebugControlServer(
                     }
                 }
                 val ok = errMsg == null
+                var savedToDisk = false
+                if (ok && !isIncognitoTurn) {
+                    val now = System.currentTimeMillis()
+                    val userMsg = ChatMessage(role = "user", content = prompt, imagePath = imagePath.takeIf { it.isNotBlank() }, timestampMs = now)
+                    val asstMsg = ChatMessage(
+                        role = "assistant",
+                        thinking = thinking.toString(),
+                        content = answer.toString(),
+                        modelName = attrModelName,
+                        modelBackend = attrModelBackend,
+                        timestampMs = now
+                    )
+                    val sess = ChatSession(
+                        title = prompt.take(36),
+                        createdAtMs = now,
+                        updatedAt = now,
+                        lastModelName = attrModelName,
+                        lastModelBackend = attrModelBackend,
+                        lastMessagePreview = answer.toString().replace(Regex("\\s+"), " ").trim().take(100),
+                        hasImages = imagePath.isNotBlank(),
+                        messages = listOf(userMsg, asstMsg)
+                    )
+                    app.chatRepository.saveSession(sess)
+                    savedToDisk = true
+                }
                 val resp = JSONObject()
                     .put("ok", ok)
                     .put("incognito", isIncognitoTurn)
-                    .put("savedToDisk", false)
+                    .put("savedToDisk", savedToDisk)
+                    .put("modelName", attrModelName ?: JSONObject.NULL)
+                    .put("modelBackend", attrModelBackend ?: JSONObject.NULL)
                     .put("thinking", thinking.toString())
                     .put("answer", answer.toString())
                     .put("stats", statsJson)

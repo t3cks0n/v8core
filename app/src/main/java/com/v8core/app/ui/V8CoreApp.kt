@@ -58,6 +58,9 @@ import com.v8core.app.engine.EngineMode
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.util.ChatImageEncoder
 import java.io.File
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import com.v8core.app.ui.bench.BenchScreen
 import com.v8core.app.ui.bench.BenchViewModel
@@ -110,6 +113,27 @@ fun V8CoreApp(app: V8CoreApplication) {
             chatStore = app.chatRepository,
             scope = app.appScope,
             configProvider = { app.latestConfig },
+            activeModelProvider = {
+                val m = app.activeModel.value?.takeIf { it.kind == ModelKind.LLM }
+                m?.name to m?.backendTag
+            },
+            workerPidProvider = { app.engine.workerPid() },
+            onSetThinking = { enable ->
+                val updated = app.latestConfig.copy(enableThinking = enable)
+                app.appScope.launch {
+                    app.settingsRepository.save(updated)
+                    app.latestConfig = updated
+                }
+            },
+            onUnloadModel = {
+                app.appScope.launch { app.unloadActiveModel() }
+            },
+            onCopyToClipboard = { md ->
+                runCatching {
+                    val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("v8core chat", md))
+                }
+            },
             onBusyChanged = { busy -> app.setBusy(busy) },
             onIncognitoChanged = { enabled -> app.chatIncognito.value = enabled },
             encodeImageUri = { uri -> ChatImageEncoder.encodeFromUri(app, uri) },
@@ -177,6 +201,10 @@ fun V8CoreApp(app: V8CoreApplication) {
                 app.unloadActiveModel()
             }
         }
+    }
+
+    LaunchedEffect(app, chatViewModel) {
+        app.slashCommandHandler = { cmd -> chatViewModel.executeSlashCommand(cmd) }
     }
 
     LaunchedEffect(app) {
@@ -291,7 +319,29 @@ fun V8CoreApp(app: V8CoreApplication) {
                         onCancelLoad = { app.cancelActiveLoad() },
                         onUnload = unloadEngine,
                         onOpenModelsTab = { navigateToTab(V8Tab.MODELS) },
-                        onOpenSettings = { showSettings = true }
+                        onOpenSettings = { showSettings = true },
+                        onShareImagePath = { path ->
+                            val f = File(path)
+                            if (f.exists()) {
+                                val item = com.v8core.app.data.GalleryImageItem(
+                                    id = "chat:${f.name}",
+                                    uriString = "",
+                                    filePath = f.absolutePath,
+                                    displayName = f.name,
+                                    sizeBytes = f.length(),
+                                    timestampMs = f.lastModified()
+                                )
+                                app.galleryRepository.buildShareIntent(item)?.let { shareIntent ->
+                                    runCatching {
+                                        app.startActivity(
+                                            Intent.createChooser(shareIntent, "Share image").apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     )
                     V8Tab.DIFFUSION -> DiffusionScreen(
                         viewModel = diffusionViewModel,

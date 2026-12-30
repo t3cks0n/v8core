@@ -71,21 +71,35 @@ fun SettingsSheet(
     currentConfig: RuntimeConfig,
     isLlmLoaded: Boolean,
     onDismiss: () -> Unit,
-    onSaveAndApply: (RuntimeConfig, Boolean) -> Unit
+    onSaveAndApply: (RuntimeConfig, Boolean) -> Unit,
+    onSavedFeedback: (String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val initialConfig = remember { currentConfig }
     var draft by remember { mutableStateOf(currentConfig) }
-    var isSaving by remember { mutableStateOf(false) }
+    var committed by remember { mutableStateOf(false) }
+    val hasChanges = draft != initialConfig
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
 
+    fun commitAndDismiss() {
+        if (committed) return
+        committed = true
+        if (hasChanges) {
+            val cleaned = draft.copy(systemPrompt = draft.systemPrompt.trim())
+            onSaveAndApply(cleaned, false)
+            onSavedFeedback(if (isLlmLoaded) "Settings saved · Reload model to apply" else "Settings saved")
+        }
+        onDismiss()
+    }
+
     LaunchedEffect(currentConfig) {
-        if (!isSaving) {
+        if (!hasChanges && !committed) {
             draft = currentConfig
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { commitAndDismiss() },
         sheetState = sheetState,
         containerColor = ObsidianNav,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
@@ -146,6 +160,25 @@ fun SettingsSheet(
                     ) {
                         Icon(Icons.Rounded.Bolt, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(13.dp))
                         Text("G36 Auto", style = MaterialTheme.typography.labelMedium, color = AccentBlue, maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    onClick = { commitAndDismiss() },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (hasChanges) AccentBlue else ObsidianCard,
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (hasChanges) "Save" else "Done",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasChanges) Color(0xFF081426) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -403,37 +436,22 @@ fun SettingsSheet(
                     .fillMaxWidth()
                     .navigationBarsPadding(),
             ) {
-                val actionLabel = if (isLlmLoaded) "Save & Reload" else "Save Settings"
-                Button(
-                    onClick = {
-                        if (!isSaving) {
-                            isSaving = true
-                            onSaveAndApply(draft.copy(systemPrompt = draft.systemPrompt.trim()), isLlmLoaded)
-                        }
-                    },
-                    enabled = !isSaving,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentBlue,
-                        contentColor = Color(0xFF081426),
-                    ),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .height(42.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color(0xFF081426),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
                     Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelLarge,
+                        text = if (hasChanges) {
+                            "Unsaved changes · Swipe down or tap Save"
+                        } else {
+                            "Changes auto-save when you swipe down"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasChanges) AccentBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

@@ -55,6 +55,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,7 +71,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -117,9 +124,13 @@ fun BenchScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var groupToDelete by remember { mutableStateOf<BenchmarkModelGroup?>(null) }
+    var pendingDeleteRun by remember { mutableStateOf<Pair<BenchmarkRecord, Boolean>?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
+    Box(modifier = modifier.fillMaxSize().background(ObsidianBg)) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
@@ -311,7 +322,9 @@ fun BenchScreen(
                         expandedRecordId = state.expandedRecordId,
                         onToggleGroup = { viewModel.toggleGroupExpanded(group.modelName) },
                         onToggleRecord = { id -> viewModel.toggleExpanded(id) },
-                        onDeleteRecord = { id -> viewModel.deleteRecord(id) },
+                        onDeleteRecord = { run ->
+                            pendingDeleteRun = run to (group.runs.size == 1)
+                        },
                         onRequestDeleteGroup = {
                             if (group.runs.size > 1) groupToDelete = group
                             else viewModel.deleteGroup(group)
@@ -352,6 +365,82 @@ fun BenchScreen(
                 )
             }
         }
+    }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 12.dp, end = 12.dp, bottom = 66.dp)
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = ObsidianCardHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                actionColor = AccentBlue,
+                shape = RoundedCornerShape(10.dp)
+            )
+        }
+    }
+
+    pendingDeleteRun?.let { (record, isLastRun) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRun = null },
+            containerColor = ObsidianCardHigh,
+            title = {
+                Text(
+                    if (isLastRun) "Delete last run?" else "Delete benchmark run?",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "%s · %s (TG %.2f · PP %.2f)",
+                            record.modelName,
+                            record.configTag,
+                            record.avgTgTps,
+                            record.avgPpTps
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (isLastRun) {
+                        Text(
+                            text = "This will remove ${record.modelName} from the leaderboard.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DangerRed
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteRun = null
+                        viewModel.deleteRecord(record.id)
+                        uiScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            val res = snackbarHostState.showSnackbar(
+                                message = "Deleted ${record.configTag}",
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.restoreDeletedRecord(record)
+                            }
+                        }
+                    }
+                ) { Text("Delete", color = DangerRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRun = null }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
     }
 
     if (showModelPicker) {
@@ -954,7 +1043,7 @@ private fun GroupedBenchmarkModelCard(
     expandedRecordId: String?,
     onToggleGroup: () -> Unit,
     onToggleRecord: (String) -> Unit,
-    onDeleteRecord: (String) -> Unit,
+    onDeleteRecord: (BenchmarkRecord) -> Unit,
     onRequestDeleteGroup: () -> Unit
 ) {
     val tgRatio = (group.bestTgRun.avgTgTps / maxTg).coerceIn(0.05f, 1f)
@@ -1054,15 +1143,20 @@ private fun GroupedBenchmarkModelCard(
                 )
             }
 
+            val baseFooter = String.format(
+                Locale.US,
+                "Best Load %.1fs · RSS %d MB · %.0f MB",
+                group.bestLoadMs / 1000f,
+                group.minRssMb,
+                group.modelSizeMb
+            )
+            val footerText = if (!expanded && group.runs.size > 1) {
+                "$baseFooter · Tap to expand"
+            } else {
+                baseFooter
+            }
             Text(
-                text = String.format(
-                    Locale.US,
-                    "Best Load %.1fs · RSS %d MB · %.0f MB · %s",
-                    group.bestLoadMs / 1000f,
-                    group.minRssMb,
-                    group.modelSizeMb,
-                    if (expanded) "Tap to collapse" else "Tap to compare ${group.runs.size} run${if (group.runs.size == 1) "" else "s"}"
-                ),
+                text = footerText,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1122,7 +1216,7 @@ private fun GroupedBenchmarkModelCard(
                                     color = StatusGreen,
                                     maxLines = 1
                                 )
-                                IconButton(onClick = { onDeleteRecord(run.id) }, modifier = Modifier.size(20.dp)) {
+                                IconButton(onClick = { onDeleteRecord(run) }, modifier = Modifier.size(20.dp)) {
                                     Icon(
                                         Icons.Rounded.Close,
                                         contentDescription = "Delete run",

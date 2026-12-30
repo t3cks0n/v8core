@@ -236,6 +236,13 @@ class BenchViewModel(
         }
     }
 
+    fun restoreDeletedRecord(record: BenchmarkRecord) {
+        scope.launch {
+            val updated = app.benchmarkRepository.save(record)
+            _uiState.update { it.copy(records = updated) }
+        }
+    }
+
     fun clearAllRecords() {
         scope.launch {
             val updated = app.benchmarkRepository.clearAll()

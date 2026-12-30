@@ -106,6 +106,14 @@ fun V8CoreApp(app: V8CoreApplication) {
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     var showSettings by remember { mutableStateOf(false) }
+    var settingsToast by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(settingsToast) {
+        if (settingsToast != null) {
+            kotlinx.coroutines.delay(2500L)
+            settingsToast = null
+        }
+    }
 
     val chatViewModel = remember(app) {
         ChatViewModel(
@@ -387,8 +395,33 @@ fun V8CoreApp(app: V8CoreApplication) {
             config = config,
             isLlmLoaded = engineMode == EngineMode.LLM && activeModel?.kind == ModelKind.LLM,
             modelsViewModel = modelsViewModel,
-            onDismiss = { showSettings = false }
+            onDismiss = { showSettings = false },
+            onSavedFeedback = { msg -> settingsToast = msg }
         )
+    }
+
+    if (settingsToast != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = if (imeVisible) 12.dp else 64.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Surface(
+                onClick = { settingsToast = null },
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF1E2633),
+                shadowElevation = 6.dp
+            ) {
+                Text(
+                    text = settingsToast.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AccentBlue,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                )
+            }
+        }
     }
 }
 
@@ -459,12 +492,14 @@ private fun SettingsSheetHost(
     config: RuntimeConfig,
     isLlmLoaded: Boolean,
     modelsViewModel: ModelsViewModel,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSavedFeedback: (String) -> Unit
 ) {
     SettingsSheet(
         currentConfig = config,
         isLlmLoaded = isLlmLoaded,
         onDismiss = onDismiss,
+        onSavedFeedback = onSavedFeedback,
         onSaveAndApply = { newConfig: RuntimeConfig, shouldReload: Boolean ->
             // Always run on app.appScope so dismissing the sheet never cancels save or reload.
             app.appScope.launch {

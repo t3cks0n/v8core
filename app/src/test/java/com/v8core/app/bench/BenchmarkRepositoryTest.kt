@@ -32,6 +32,12 @@ class BenchmarkRepositoryTest {
         assertEquals(1, afterDelete.size)
         assertEquals("id-1", afterDelete[0].id)
 
+        // Restore deleted run (Undo snackbar flow)
+        repo.save(r2)
+        val afterRestore = repo.loadAll()
+        assertEquals(2, afterRestore.size)
+        assertTrue(afterRestore.any { it.id == "id-2" && it.modelName == "Gemma-4-E2B" })
+
         repo.clearAll()
         assertTrue(repo.loadAll().isEmpty())
     }

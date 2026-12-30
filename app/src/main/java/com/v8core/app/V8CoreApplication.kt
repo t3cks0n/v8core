@@ -128,9 +128,15 @@ class V8CoreApplication : Application() {
             Log.i(TAG, "Isolated workers ready (mnn-server, llama-server, sd-cli)")
         }
         appScope.launch {
-            settingsRepository.configFlow.collect { cfg ->
-                latestConfig = cfg
-                setDebugServerEnabled(cfg.debugServerEnabled)
+            runCatching {
+                settingsRepository.configFlow.collect { cfg ->
+                    latestConfig = cfg
+                    Log.i("v8core_dbg", "configFlow emit debugServerEnabled=${cfg.debugServerEnabled} kv=${cfg.kvCacheQuant.cliArg} fa=${cfg.flashAttention} tb=${cfg.prefillThreads}")
+                    setDebugServerEnabled(cfg.debugServerEnabled)
+                }
+            }.onFailure { err ->
+                Log.e("v8core_dbg", "configFlow crashed: ${err.message}; forcing debug bridge start", err)
+                setDebugServerEnabled(true)
             }
         }
         appScope.launch {

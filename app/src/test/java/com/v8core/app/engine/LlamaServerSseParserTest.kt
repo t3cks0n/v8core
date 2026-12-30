@@ -75,5 +75,34 @@ class LlamaServerSseParserTest {
         val argvMm = LlamaServerProcessClient.buildArgv("/bin/llama", "/m.gguf", 8080, cfg, "/mmproj.gguf")
         assertTrue(argvMm.contains("--mmproj"))
         assertTrue(argvMm.contains("/mmproj.gguf"))
+
+        val q8Cfg = cfg.copy(
+            kvCacheQuant = KvCacheQuant.Q8_0,
+            flashAttention = false,
+            kvPrefixReuse = true,
+            contextSize = 4096,
+            prefillThreads = 6,
+            pinBigCores = true
+        )
+        val q8Argv = LlamaServerProcessClient.buildArgv("/bin/llama", "/m.gguf", 8080, q8Cfg, isBenchmark = false)
+        assertEquals("4096", q8Argv[q8Argv.indexOf("-c") + 1])
+        assertEquals("6", q8Argv[q8Argv.indexOf("-tb") + 1])
+        assertEquals("256", q8Argv[q8Argv.indexOf("-ub") + 1])
+        assertEquals("on", q8Argv[q8Argv.indexOf("--flash-attn") + 1])
+        assertEquals("q8_0", q8Argv[q8Argv.indexOf("-ctk") + 1])
+        assertEquals("q8_0", q8Argv[q8Argv.indexOf("-ctv") + 1])
+        assertEquals("256", q8Argv[q8Argv.indexOf("--cache-reuse") + 1])
+        assertFalse(LlamaServerProcessClient.shouldPinBigCores(q8Cfg))
+
+        val benchArgv = LlamaServerProcessClient.buildArgv("/bin/llama", "/m.gguf", 8080, q8Cfg, isBenchmark = true)
+        assertEquals("0", benchArgv[benchArgv.indexOf("--cache-reuse") + 1])
+        val benchBody = JSONObject(
+            LlamaServerProcessClient.buildChatRequestBody("lfm3", "hi", emptyList(), 16, q8Cfg, cachePrompt = false)
+        )
+        assertFalse(benchBody.getBoolean("cache_prompt"))
+        val chatBody = JSONObject(
+            LlamaServerProcessClient.buildChatRequestBody("lfm3", "hi", emptyList(), 16, q8Cfg, cachePrompt = true)
+        )
+        assertTrue(chatBody.getBoolean("cache_prompt"))
     }
 }

@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.v8core.app.engine.KvCacheQuant
 import com.v8core.app.engine.MmapMode
 import com.v8core.app.engine.RuntimeConfig
 import com.v8core.app.ui.components.PrecisionSlider
@@ -203,6 +204,108 @@ fun SettingsSheet(
                         caption = "Lock mnn-server threads to fast cluster",
                         checked = draft.pinBigCores,
                         onCheckedChange = { draft = draft.copy(pinBigCores = it) }
+                    )
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+
+                SectionBlock(title = "KV CACHE & CONTEXT") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("KV Cache", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = "Q8_0 halves KV RAM & speeds long ctx (llama.cpp)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            KvCacheQuant.entries.forEach { q ->
+                                SegmentedPill(
+                                    label = q.label,
+                                    selected = draft.kvCacheQuant == q,
+                                    onClick = {
+                                        draft = draft.copy(
+                                            kvCacheQuant = q,
+                                            flashAttention = if (q != KvCacheQuant.F16) true else draft.flashAttention
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Context", style = MaterialTheme.typography.bodySmall)
+                            if (draft.contextSize >= 4096 && draft.kvCacheQuant == KvCacheQuant.F16) {
+                                Text(
+                                    text = "Use Q8_0/Q4_0 KV for 4K+ on 32-bit",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = com.v8core.app.ui.theme.StatusAmber,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(2048 to "2K", 4096 to "4K", 8192 to "8K").forEach { (sz, lbl) ->
+                                SegmentedPill(
+                                    label = lbl,
+                                    selected = draft.contextSize == sz,
+                                    onClick = { draft = draft.copy(contextSize = sz) }
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Prefill Threads (-tb)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = "6–8 speeds prompt prefill; 4 keeps A53 pin",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(4, 6, 8).forEach { tb ->
+                                SegmentedPill(
+                                    label = "$tb",
+                                    selected = draft.prefillThreads == tb,
+                                    onClick = { draft = draft.copy(prefillThreads = tb) }
+                                )
+                            }
+                        }
+                    }
+                    ToggleRow(
+                        title = "Flash Attention",
+                        caption = "Required for quantized V-cache (llama.cpp)",
+                        checked = draft.flashAttention || draft.kvCacheQuant != KvCacheQuant.F16,
+                        onCheckedChange = { enabled ->
+                            draft = draft.copy(
+                                flashAttention = enabled,
+                                kvCacheQuant = if (!enabled) KvCacheQuant.F16 else draft.kvCacheQuant
+                            )
+                        }
+                    )
+                    ToggleRow(
+                        title = "Multi-Turn KV Reuse",
+                        caption = "Skips re-prefilling chat history on follow-up turns",
+                        checked = draft.kvPrefixReuse,
+                        onCheckedChange = { draft = draft.copy(kvPrefixReuse = it) }
                     )
                 }
 

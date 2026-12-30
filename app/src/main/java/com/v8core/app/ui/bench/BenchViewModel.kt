@@ -2,6 +2,7 @@ package com.v8core.app.ui.bench
 
 import com.v8core.app.V8CoreApplication
 import com.v8core.app.bench.BenchmarkConfig
+import com.v8core.app.bench.BenchmarkModelGroup
 import com.v8core.app.bench.BenchmarkPreset
 import com.v8core.app.bench.BenchmarkProgress
 import com.v8core.app.bench.BenchmarkRecord
@@ -9,6 +10,7 @@ import com.v8core.app.bench.BenchmarkRepository
 import com.v8core.app.bench.BenchmarkSort
 import com.v8core.app.data.InstalledModel
 import com.v8core.app.data.ModelKind
+import com.v8core.app.engine.KvCacheQuant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,7 @@ data class BenchUiState(
     val selectedModel: InstalledModel? = null,
     val records: List<BenchmarkRecord> = emptyList(),
     val sort: BenchmarkSort = BenchmarkSort.FASTEST_TG,
+    val expandedGroupKeys: Set<String> = emptySet(),
     val expandedRecordId: String? = null,
     val progress: BenchmarkProgress = BenchmarkProgress(),
     val lastError: String? = null,
@@ -32,14 +35,17 @@ data class BenchUiState(
     val sortedRecords: List<BenchmarkRecord>
         get() = BenchmarkRepository.sortRecords(records, sort)
 
+    val groupedModels: List<BenchmarkModelGroup>
+        get() = BenchmarkRepository.groupBenchmarkRecords(records, sort)
+
     val isRunning: Boolean
         get() = progress.isActive
 
     val maxTgTps: Float
-        get() = records.maxOfOrNull { it.avgTgTps }?.takeIf { it > 0f } ?: 1f
+        get() = groupedModels.maxOfOrNull { it.bestTgRun.avgTgTps }?.takeIf { it > 0f } ?: 1f
 
     val maxPpTps: Float
-        get() = records.maxOfOrNull { it.avgPpTps }?.takeIf { it > 0f } ?: 1f
+        get() = groupedModels.maxOfOrNull { it.bestPpRun.avgPpTps }?.takeIf { it > 0f } ?: 1f
 }
 
 class BenchViewModel(
@@ -128,11 +134,35 @@ class BenchViewModel(
     }
 
     fun setThreads(threads: Int) {
-        _uiState.update { it.copy(config = it.config.copy(threads = threads.coerceIn(1, 8))) }
+        val clamped = threads.coerceIn(1, 8)
+        _uiState.update { it.copy(config = it.config.copy(threads = clamped, prefillThreads = maxOf(clamped, it.config.prefillThreads).coerceAtMost(8))) }
     }
 
     fun setDynamicOption(dyo: Int) {
         _uiState.update { it.copy(config = it.config.copy(dynamicOption = if (dyo == 0) 0 else 8)) }
+    }
+
+    fun setKvCacheQuant(quant: KvCacheQuant) {
+        _uiState.update {
+            it.copy(
+                config = it.config.copy(
+                    kvCacheQuant = quant.cliArg,
+                    flashAttention = if (quant != KvCacheQuant.F16) true else it.config.flashAttention
+                )
+            )
+        }
+    }
+
+    fun toggleFlashAttention() {
+        _uiState.update { st ->
+            val nextFa = !st.config.flashAttention
+            st.copy(
+                config = st.config.copy(
+                    flashAttention = nextFa,
+                    kvCacheQuant = if (!nextFa) KvCacheQuant.F16.cliArg else st.config.kvCacheQuant
+                )
+            )
+        }
     }
 
     fun togglePinBigCores() {
@@ -143,9 +173,32 @@ class BenchViewModel(
         _uiState.update { it.copy(sort = sort) }
     }
 
+    fun toggleGroupExpanded(modelName: String) {
+        _uiState.update { st ->
+            val next = if (modelName in st.expandedGroupKeys) st.expandedGroupKeys - modelName else st.expandedGroupKeys + modelName
+            st.copy(expandedGroupKeys = next)
+        }
+    }
+
     fun toggleExpanded(id: String) {
         _uiState.update {
             it.copy(expandedRecordId = if (it.expandedRecordId == id) null else id)
+        }
+    }
+
+    fun deleteGroup(group: BenchmarkModelGroup) {
+        scope.launch {
+            var latest = _uiState.value.records
+            for (r in group.runs) {
+                latest = app.benchmarkRepository.delete(r.id)
+            }
+            _uiState.update { st ->
+                st.copy(
+                    records = latest,
+                    expandedGroupKeys = st.expandedGroupKeys - group.modelName,
+                    expandedRecordId = if (group.runs.any { it.id == st.expandedRecordId }) null else st.expandedRecordId
+                )
+            }
         }
     }
 

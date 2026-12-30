@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.v8core.app.engine.DiffusionModelTypes
 import com.v8core.app.engine.DiffusionSampler
+import com.v8core.app.engine.KvCacheQuant
 import com.v8core.app.engine.MemoryMode
 import com.v8core.app.engine.MmapMode
 import com.v8core.app.engine.RuntimeConfig
@@ -45,7 +46,12 @@ class SettingsRepository(private val context: Context) {
             diffusionModelType = (prefs[KEY_DIFF_MODEL_TYPE] ?: DiffusionModelTypes.SD_1_5).coerceIn(0, 2),
             sdUseTaesd = prefs[KEY_SD_USE_TAESD] ?: true,
             sdPreviewMode = SdPreviewMode.entries.firstOrNull { it.name == (prefs[KEY_SD_PREVIEW_MODE] ?: SdPreviewMode.PROJ.name) } ?: SdPreviewMode.PROJ,
-            incognitoBlockScreenshots = prefs[KEY_INCOGNITO_BLOCK_SCREENSHOTS] ?: false
+            incognitoBlockScreenshots = prefs[KEY_INCOGNITO_BLOCK_SCREENSHOTS] ?: false,
+            kvCacheQuant = KvCacheQuant.entries.firstOrNull { it.name == (prefs[KEY_KV_CACHE_QUANT] ?: KvCacheQuant.Q8_0.name) } ?: KvCacheQuant.Q8_0,
+            flashAttention = prefs[KEY_FLASH_ATTENTION] ?: true,
+            kvPrefixReuse = prefs[KEY_KV_PREFIX_REUSE] ?: true,
+            contextSize = (prefs[KEY_CONTEXT_SIZE] ?: 2048).coerceIn(2048, 8192),
+            prefillThreads = (prefs[KEY_PREFILL_THREADS] ?: 4).coerceIn(4, 8)
         )
     }
 
@@ -90,6 +96,11 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_SD_USE_TAESD] = config.sdUseTaesd
             prefs[KEY_SD_PREVIEW_MODE] = config.sdPreviewMode.name
             prefs[KEY_INCOGNITO_BLOCK_SCREENSHOTS] = config.incognitoBlockScreenshots
+            prefs[KEY_KV_CACHE_QUANT] = config.kvCacheQuant.name
+            prefs[KEY_FLASH_ATTENTION] = config.flashAttention
+            prefs[KEY_KV_PREFIX_REUSE] = config.kvPrefixReuse
+            prefs[KEY_CONTEXT_SIZE] = config.contextSize.coerceIn(2048, 8192)
+            prefs[KEY_PREFILL_THREADS] = config.prefillThreads.coerceIn(4, 8)
         }
     }
 
@@ -130,6 +141,11 @@ class SettingsRepository(private val context: Context) {
         val KEY_SD_USE_TAESD = booleanPreferencesKey("sd_use_taesd")
         val KEY_SD_PREVIEW_MODE = stringPreferencesKey("sd_preview_mode")
         val KEY_INCOGNITO_BLOCK_SCREENSHOTS = booleanPreferencesKey("incognito_block_screenshots")
+        val KEY_KV_CACHE_QUANT = stringPreferencesKey("kv_cache_quant")
+        val KEY_FLASH_ATTENTION = booleanPreferencesKey("flash_attention")
+        val KEY_KV_PREFIX_REUSE = booleanPreferencesKey("kv_prefix_reuse")
+        val KEY_CONTEXT_SIZE = intPreferencesKey("context_size")
+        val KEY_PREFILL_THREADS = intPreferencesKey("prefill_threads")
         val KEY_CUSTOM_MODEL_ROOTS = stringSetPreferencesKey("custom_model_roots")
         val KEY_HF_TOKEN = stringPreferencesKey("hf_token")
         val KEY_HF_ENDPOINT = stringPreferencesKey("hf_endpoint")

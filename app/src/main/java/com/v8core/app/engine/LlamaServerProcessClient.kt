@@ -65,6 +65,7 @@ class LlamaServerProcessClient(
         expectedSizeMb: Float,
         config: RuntimeConfig,
         pairedMmprojPath: String? = null,
+        isBenchmark: Boolean = false,
         onLoadState: (EngineLoadState) -> Unit = {}
     ): Boolean {
         unload()
@@ -88,18 +89,30 @@ class LlamaServerProcessClient(
         }
 
         val validMmproj = pairedMmprojPath?.takeIf { it.isNotBlank() && File(it).exists() }
-        val mmapLabel = if (config.mmapMode == MmapMode.OFF) "no-mmap" else "mmap"
-        val visionLabel = if (validMmproj != null) " · vision" else ""
-        val cfgSummary = "${config.threads}T · ctx $DEFAULT_CTX · $mmapLabel$visionLabel"
-        val rawArgv = buildArgv(bin.absolutePath, modelPath, port, config, validMmproj)
-        val wrappedArgv = CpuAffinityHelper.wrap(rawArgv, config.pinBigCores)
+        val effectiveFa = config.flashAttention || config.kvCacheQuant != KvCacheQuant.F16
+        val cfgSummary = buildConfigSummary(config, effectiveFa, validMmproj != null, isBenchmark)
+        val allowPin = config.pinBigCores && config.threads <= 4 && config.prefillThreads <= 4
+        val rawArgv = buildArgv(bin.absolutePath, modelPath, port, config, validMmproj, isBenchmark = isBenchmark)
+        val wrappedArgv = CpuAffinityHelper.wrap(rawArgv, allowPin)
         val usedTaskset = wrappedArgv !== rawArgv && wrappedArgv.size > rawArgv.size
 
+        // Attempt 0: requested (+ optional taskset), Attempt 1: without taskset if cpuset denied,
+        // Attempt 2: safe baseline (f16, FA off) if an architecture rejects quantized KV/FA flags.
+        val attempts = buildList {
+            add(wrappedArgv to "requested")
+            if (usedTaskset) add(rawArgv to "no-taskset")
+            if (config.kvCacheQuant != KvCacheQuant.F16 || effectiveFa) {
+                val safeCfg = config.copy(kvCacheQuant = KvCacheQuant.F16, flashAttention = false)
+                val safeRaw = buildArgv(bin.absolutePath, modelPath, port, safeCfg, validMmproj, isBenchmark = isBenchmark)
+                add(safeRaw to "safe-f16")
+            }
+        }
+
         var ready = false
-        for (attempt in 0..(if (usedTaskset) 1 else 0)) {
-            val argv = if (attempt == 0) wrappedArgv else rawArgv
-            if (attempt == 1) {
-                Log.w(TAG, "taskset failed on cpuset; retrying llama-server without taskset")
+        for ((idx, pair) in attempts.withIndex()) {
+            val (argv, label) = pair
+            if (idx > 0) {
+                Log.w(TAG, "Retrying llama-server ($label)")
             }
             Log.i(TAG, "Starting llama-server: ${argv.joinToString(" ")}")
 
@@ -114,7 +127,7 @@ class LlamaServerProcessClient(
                     elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L),
                     expectedSizeMb = expectedSizeMb,
                     configSummary = cfgSummary,
-                    latestLogLine = "Launching $SERVER_LIB_NAME"
+                    latestLogLine = "Launching $SERVER_LIB_NAME ($label)"
                 )
             )
 
@@ -151,7 +164,13 @@ class LlamaServerProcessClient(
             )
             if (ready || loadCancelled.get()) break
             val tail = snapshotLogs()
-            if (attempt == 0 && usedTaskset && tail.contains("taskset:", ignoreCase = true)) {
+            val canRetryTaskset = idx == 0 && usedTaskset && tail.contains("taskset:", ignoreCase = true)
+            val canRetrySafe = label != "safe-f16" && attempts.any { it.second == "safe-f16" } &&
+                (tail.contains("flash", ignoreCase = true) || tail.contains("cache-type", ignoreCase = true) ||
+                    tail.contains("quant", ignoreCase = true) || tail.contains("unsupported", ignoreCase = true) ||
+                    tail.contains("invalid argument", ignoreCase = true))
+            if (canRetryTaskset || canRetrySafe) {
+                Log.w(TAG, "llama-server attempt '$label' failed: ${tail.takeLast(180)}")
                 unload()
                 loadCancelled.set(false)
                 cancelRequested.set(false)
@@ -193,7 +212,8 @@ class LlamaServerProcessClient(
         config: RuntimeConfig,
         onEvent: (LlmEvent) -> Unit,
         onMemSample: ((rssMb: Int, vszMb: Int) -> Unit)? = null,
-        imageBase64Jpeg: String? = null
+        imageBase64Jpeg: String? = null,
+        cachePrompt: Boolean = config.kvPrefixReuse
     ): GenerationStats {
         val port = activePort
         val proc = process
@@ -281,7 +301,8 @@ class LlamaServerProcessClient(
             history = history,
             maxNewTokens = maxNewTokens,
             config = config,
-            imageBase64Jpeg = imageBase64Jpeg
+            imageBase64Jpeg = imageBase64Jpeg,
+            cachePrompt = cachePrompt
         )
         var conn: HttpURLConnection? = null
         try {
@@ -600,13 +621,33 @@ class LlamaServerProcessClient(
         private val ANSI_REGEX = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
         private val logThreadCounter = AtomicInteger(0)
 
+        fun shouldPinBigCores(config: RuntimeConfig): Boolean =
+            config.pinBigCores && config.threads <= 4 && config.prefillThreads <= 4
+
+        fun buildConfigSummary(
+            config: RuntimeConfig,
+            effectiveFa: Boolean,
+            hasVision: Boolean,
+            isBenchmark: Boolean
+        ): String = buildList {
+            add("${config.threads}T")
+            if (config.prefillThreads != config.threads) add("tb${config.prefillThreads}")
+            add("ctx ${config.contextSize}")
+            add("${config.kvCacheQuant.label} KV")
+            if (effectiveFa) add("FA")
+            if (!isBenchmark && config.kvPrefixReuse) add("reuse")
+            if (hasVision) add("vision")
+        }.joinToString(" · ")
+
         fun buildArgv(
             binaryPath: String,
             modelPath: String,
             port: Int,
             config: RuntimeConfig,
-            mmprojPath: String? = null
+            mmprojPath: String? = null,
+            isBenchmark: Boolean = false
         ): List<String> = buildList {
+            val effectiveFa = config.flashAttention || config.kvCacheQuant != KvCacheQuant.F16
             add(binaryPath)
             add("-m"); add(modelPath)
             if (!mmprojPath.isNullOrBlank()) {
@@ -615,7 +656,15 @@ class LlamaServerProcessClient(
             add("--host"); add("127.0.0.1")
             add("--port"); add(port.toString())
             add("-t"); add(config.threads.coerceIn(1, 8).toString())
-            add("-c"); add(DEFAULT_CTX.toString())
+            add("-tb"); add(config.prefillThreads.coerceIn(1, 8).toString())
+            add("-c"); add(config.contextSize.coerceIn(2048, 8192).toString())
+            add("-ub"); add("256")
+            add("--flash-attn"); add(if (effectiveFa) "on" else "off")
+            if (config.kvCacheQuant != KvCacheQuant.F16) {
+                add("-ctk"); add(config.kvCacheQuant.cliArg)
+                add("-ctv"); add(config.kvCacheQuant.cliArg)
+            }
+            add("--cache-reuse"); add(if (!isBenchmark && config.kvPrefixReuse) "256" else "0")
             add("--jinja")
             if (config.mmapMode == MmapMode.OFF) {
                 add("--no-mmap")
@@ -628,7 +677,8 @@ class LlamaServerProcessClient(
             history: List<Pair<String, String>>,
             maxNewTokens: Int,
             config: RuntimeConfig,
-            imageBase64Jpeg: String? = null
+            imageBase64Jpeg: String? = null,
+            cachePrompt: Boolean = config.kvPrefixReuse
         ): String {
             val messages = JSONArray()
             if (config.systemPrompt.isNotBlank()) {
@@ -664,6 +714,7 @@ class LlamaServerProcessClient(
                 .put("stream", true)
                 .put("stream_options", JSONObject().put("include_usage", true))
                 .put("timings_per_token", false)
+                .put("cache_prompt", cachePrompt)
                 .put("max_tokens", maxNewTokens)
                 .put("temperature", config.temperature.toDouble())
                 .put("top_p", config.topP.toDouble())

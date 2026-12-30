@@ -3,6 +3,7 @@ package com.v8core.app.bench
 import android.content.Context
 import android.util.Log
 import com.v8core.app.data.InstalledModel
+import com.v8core.app.engine.KvCacheQuant
 import com.v8core.app.engine.LlamaServerProcessClient
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.MnnServerProcessClient
@@ -56,6 +57,15 @@ class BenchmarkRunner(
         if (models.isEmpty() || isRunning) return
         cancelRequested.set(false)
         _lastError.value = null
+        // Transition synchronously so callers polling progress right after start() never see stale DONE.
+        _progress.value = BenchmarkProgress(
+            modelName = models.first().name,
+            phase = BenchmarkPhase.UNLOADING,
+            totalModels = models.size,
+            totalRepeats = config.repeats.coerceIn(1, 3),
+            targetTgTokens = config.tgTarget,
+            statusLine = "Reclaiming active engine memory..."
+        )
         onBusyChanged(true)
 
         activeJob = scope.launch(Dispatchers.IO) {
@@ -80,7 +90,11 @@ class BenchmarkRunner(
                 val prompt = BenchmarkPromptBuilder.buildPrompt(config.ppTarget)
                 val runtimeCfg = RuntimeConfig(
                     threads = config.threads.coerceIn(1, 8),
+                    prefillThreads = config.prefillThreads.coerceIn(1, 8),
                     dynamicOption = if (config.dynamicOption == 0) 0 else 8,
+                    kvCacheQuant = KvCacheQuant.fromCliArg(config.kvCacheQuant),
+                    flashAttention = config.flashAttention,
+                    kvPrefixReuse = false,
                     pinBigCores = config.pinBigCores,
                     maxNewTokens = config.tgTarget.coerceIn(16, 512),
                     temperature = 0.0f,
@@ -196,7 +210,8 @@ class BenchmarkRunner(
                     modelPath = model.path,
                     modelName = model.name,
                     expectedSizeMb = model.validation.sizeMb,
-                    config = runtimeCfg
+                    config = runtimeCfg,
+                    isBenchmark = true
                 )
             } else {
                 worker.load(
@@ -284,7 +299,15 @@ class BenchmarkRunner(
                 }
 
                 val stats = if (isGguf) {
-                    llamaWorker.generateStream(prompt, emptyList(), config.tgTarget, runtimeCfg, onEv, onMem)
+                    llamaWorker.generateStream(
+                        prompt = prompt,
+                        history = emptyList(),
+                        maxNewTokens = config.tgTarget,
+                        config = runtimeCfg,
+                        onEvent = onEv,
+                        onMemSample = onMem,
+                        cachePrompt = false
+                    )
                 } else {
                     worker.generateStream(prompt, emptyList(), config.tgTarget, runtimeCfg, onEv, onMem)
                 }
@@ -337,7 +360,11 @@ class BenchmarkRunner(
             avgTtftMs = avgTtft,
             peakRssMb = overallPeakRss,
             peakVszMb = overallPeakVsz,
-            samples = samples
+            samples = samples,
+            backend = if (isGguf) "GGUF" else "MNN",
+            kvCacheQuant = if (isGguf) runtimeCfg.kvCacheQuant.cliArg else "f16",
+            flashAttention = if (isGguf) (runtimeCfg.flashAttention || runtimeCfg.kvCacheQuant != KvCacheQuant.F16) else false,
+            prefillThreads = if (isGguf) runtimeCfg.prefillThreads else runtimeCfg.threads
         )
         repository.save(record)
         onRecordSaved(record)

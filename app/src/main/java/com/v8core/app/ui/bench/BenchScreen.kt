@@ -5,9 +5,14 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material.icons.rounded.ExpandMore
+import com.v8core.app.bench.BenchmarkModelGroup
+import com.v8core.app.engine.KvCacheQuant
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -111,6 +116,7 @@ fun BenchScreen(
 
     var showModelPicker by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var groupToDelete by remember { mutableStateOf<BenchmarkModelGroup?>(null) }
 
     Column(
         modifier = modifier
@@ -203,6 +209,8 @@ fun BenchScreen(
                     onSelectRepeats = viewModel::setRepeats,
                     onSelectThreads = viewModel::setThreads,
                     onSelectDyo = viewModel::setDynamicOption,
+                    onSelectKv = viewModel::setKvCacheQuant,
+                    onToggleFa = viewModel::toggleFlashAttention,
                     onTogglePin = viewModel::togglePinBigCores
                 )
             }
@@ -255,7 +263,7 @@ fun BenchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Results (${state.records.size})",
+                        text = "Models (${state.groupedModels.size}) · ${state.records.size} runs",
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f)
                     )
@@ -271,7 +279,7 @@ fun BenchScreen(
                 }
             }
 
-            if (state.sortedRecords.isEmpty()) {
+            if (state.groupedModels.isEmpty()) {
                 item(key = "empty_results", contentType = "empty") {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -281,7 +289,7 @@ fun BenchScreen(
                             .border(0.5.dp, ObsidianBorder, RoundedCornerShape(12.dp))
                     ) {
                         Text(
-                            text = "No benchmark runs yet. Pick an MNN LLM and tap Run Benchmark.",
+                            text = "No benchmark runs yet. Pick an LLM and tap Run Benchmark.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
@@ -290,18 +298,24 @@ fun BenchScreen(
                 }
             } else {
                 items(
-                    items = state.sortedRecords.mapIndexed { idx, rec -> (idx + 1) to rec },
-                    key = { it.second.id },
-                    contentType = { "record" }
-                ) { (rank, record) ->
-                    LeaderboardCard(
+                    items = state.groupedModels.mapIndexed { idx, grp -> (idx + 1) to grp },
+                    key = { "grp_${it.second.modelName}" },
+                    contentType = { "group" }
+                ) { (rank, group) ->
+                    GroupedBenchmarkModelCard(
                         rank = rank,
-                        record = record,
+                        group = group,
                         maxTg = state.maxTgTps,
                         maxPp = state.maxPpTps,
-                        expanded = state.expandedRecordId == record.id,
-                        onToggleExpand = { viewModel.toggleExpanded(record.id) },
-                        onDelete = { viewModel.deleteRecord(record.id) }
+                        expanded = group.modelName in state.expandedGroupKeys,
+                        expandedRecordId = state.expandedRecordId,
+                        onToggleGroup = { viewModel.toggleGroupExpanded(group.modelName) },
+                        onToggleRecord = { id -> viewModel.toggleExpanded(id) },
+                        onDeleteRecord = { id -> viewModel.deleteRecord(id) },
+                        onRequestDeleteGroup = {
+                            if (group.runs.size > 1) groupToDelete = group
+                            else viewModel.deleteGroup(group)
+                        }
                     )
                 }
             }
@@ -517,6 +531,32 @@ fun BenchScreen(
         }
     }
 
+    groupToDelete?.let { grp ->
+        AlertDialog(
+            onDismissRequest = { groupToDelete = null },
+            containerColor = ObsidianCardHigh,
+            title = { Text("Delete ${grp.runs.size} runs?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    "Removes all saved benchmark runs for ${grp.modelName}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteGroup(grp)
+                        groupToDelete = null
+                    }
+                ) { Text("Delete", color = DangerRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { groupToDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
@@ -556,9 +596,12 @@ private fun BenchConfigCard(
     onSelectRepeats: (Int) -> Unit,
     onSelectThreads: (Int) -> Unit,
     onSelectDyo: (Int) -> Unit,
+    onSelectKv: (KvCacheQuant) -> Unit,
+    onToggleFa: () -> Unit,
     onTogglePin: () -> Unit
 ) {
     val cfg = state.config
+    val isGgufSelected = state.selectedModel?.backendTag.equals("GGUF", ignoreCase = true)
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = ObsidianCard,
@@ -584,11 +627,14 @@ private fun BenchConfigCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = AccentBlueDim) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isGgufSelected) Color(0xFF3A2A12) else AccentBlueDim
+                    ) {
                         Text(
-                            text = "MNN",
+                            text = if (isGgufSelected) "GGUF" else "MNN",
                             style = MaterialTheme.typography.labelSmall,
-                            color = AccentBlue,
+                            color = if (isGgufSelected) StatusAmber else AccentBlue,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
@@ -712,28 +758,62 @@ private fun BenchConfigCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("dyo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    BENCH_DYO.forEach { dyo ->
+            if (isGgufSelected) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("KV", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        KvCacheQuant.entries.forEach { q ->
+                            CompactPill(
+                                label = q.label,
+                                selected = cfg.kvCacheQuant.equals(q.cliArg, ignoreCase = true),
+                                enabled = !state.isRunning,
+                                onClick = { onSelectKv(q) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         CompactPill(
-                            label = "$dyo",
-                            selected = cfg.dynamicOption == dyo,
+                            label = "FA",
+                            selected = cfg.flashAttention || !cfg.kvCacheQuant.equals("f16", ignoreCase = true),
                             enabled = !state.isRunning,
-                            onClick = { onSelectDyo(dyo) }
+                            onClick = onToggleFa
+                        )
+                        CompactPill(
+                            label = if (cfg.pinBigCores) "A53" else "any",
+                            selected = cfg.pinBigCores,
+                            enabled = !state.isRunning,
+                            onClick = onTogglePin
                         )
                     }
                 }
-                CompactPill(
-                    label = if (cfg.pinBigCores) "Pin A53: ON" else "Pin A53: OFF",
-                    selected = cfg.pinBigCores,
-                    enabled = !state.isRunning,
-                    onClick = onTogglePin
-                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("dyo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        BENCH_DYO.forEach { dyo ->
+                            CompactPill(
+                                label = "$dyo",
+                                selected = cfg.dynamicOption == dyo,
+                                enabled = !state.isRunning,
+                                onClick = { onSelectDyo(dyo) }
+                            )
+                        }
+                    }
+                    CompactPill(
+                        label = if (cfg.pinBigCores) "Pin A53: ON" else "Pin A53: OFF",
+                        selected = cfg.pinBigCores,
+                        enabled = !state.isRunning,
+                        onClick = onTogglePin
+                    )
+                }
             }
         }
     }
@@ -865,25 +945,31 @@ private fun StatTile(
 }
 
 @Composable
-private fun LeaderboardCard(
+private fun GroupedBenchmarkModelCard(
     rank: Int,
-    record: BenchmarkRecord,
+    group: BenchmarkModelGroup,
     maxTg: Float,
     maxPp: Float,
     expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onDelete: () -> Unit
+    expandedRecordId: String?,
+    onToggleGroup: () -> Unit,
+    onToggleRecord: (String) -> Unit,
+    onDeleteRecord: (String) -> Unit,
+    onRequestDeleteGroup: () -> Unit
 ) {
-    val tgRatio = (record.avgTgTps / maxTg).coerceIn(0.05f, 1f)
-    val ppRatio = (record.avgPpTps / maxPp).coerceIn(0.05f, 1f)
+    val tgRatio = (group.bestTgRun.avgTgTps / maxTg).coerceIn(0.05f, 1f)
+    val ppRatio = (group.bestPpRun.avgPpTps / maxPp).coerceIn(0.05f, 1f)
+    val accent = if (group.isGguf) StatusAmber else AccentBlue
+    val badgeBg = if (group.isGguf) Color(0xFF3A2A12) else AccentBlueDim
+    val chevronAngle by animateFloatAsState(if (expanded) 180f else 0f, label = "grpChevron")
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = ObsidianCard,
-        border = BorderStroke(0.5.dp, ObsidianBorder),
+        border = BorderStroke(0.5.dp, if (group.isGguf) StatusAmber.copy(alpha = 0.28f) else ObsidianBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggleExpand)
+            .clickable(onClick = onToggleGroup)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -894,58 +980,74 @@ private fun LeaderboardCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Surface(shape = RoundedCornerShape(6.dp), color = AccentBlueDim) {
+                Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
                     Text(
                         text = "#$rank",
                         style = MaterialTheme.typography.labelSmall,
-                        color = AccentBlue,
+                        color = accent,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
                 Text(
-                    text = record.modelName,
+                    text = group.modelName,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
+                    Text(
+                        text = if (group.isGguf) "GGUF" else "MNN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        maxLines = 1
+                    )
+                }
                 Surface(shape = RoundedCornerShape(6.dp), color = ObsidianCardHigh) {
                     Text(
-                        text = record.configTag,
+                        text = "${group.runs.size} run${if (group.runs.size == 1) "" else "s"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         maxLines = 1
                     )
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp).rotate(chevronAngle)
+                )
                 IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(26.dp)
+                    onClick = onRequestDeleteGroup,
+                    modifier = Modifier.size(24.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Delete",
+                        contentDescription = "Delete group",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier.size(15.dp)
                     )
                 }
             }
 
-            // Hero side-by-side TG / PP metrics
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HeroMetricColumn(
                     label = "TG",
-                    value = String.format(Locale.US, "%.2f", record.avgTgTps),
+                    value = String.format(Locale.US, "%.2f", group.bestTgRun.avgTgTps),
+                    caption = "best @ ${group.bestTgRun.shortConfigTag}",
                     ratio = tgRatio,
                     color = AccentBlue,
                     modifier = Modifier.weight(1f)
                 )
                 HeroMetricColumn(
                     label = "PP",
-                    value = String.format(Locale.US, "%.2f", record.avgPpTps),
+                    value = String.format(Locale.US, "%.2f", group.bestPpRun.avgPpTps),
+                    caption = "best @ ${group.bestPpRun.shortConfigTag}",
                     ratio = ppRatio,
                     color = StatusGreen,
                     modifier = Modifier.weight(1f)
@@ -955,11 +1057,11 @@ private fun LeaderboardCard(
             Text(
                 text = String.format(
                     Locale.US,
-                    "Load %.1fs · RSS %d MB · VSZ %d MB · %.0f MB",
-                    record.loadMs / 1000f,
-                    record.peakRssMb,
-                    record.peakVszMb,
-                    record.modelSizeMb
+                    "Best Load %.1fs · RSS %d MB · %.0f MB · %s",
+                    group.bestLoadMs / 1000f,
+                    group.minRssMb,
+                    group.modelSizeMb,
+                    if (expanded) "Tap to collapse" else "Tap to compare ${group.runs.size} run${if (group.runs.size == 1) "" else "s"}"
                 ),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -969,28 +1071,93 @@ private fun LeaderboardCard(
 
             AnimatedVisibility(visible = expanded) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(ObsidianBg, RoundedCornerShape(8.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    record.samples.forEach { sample ->
-                        Text(
-                            text = String.format(
-                                Locale.US,
-                                "Run %d: PP %.2f | TG %.2f | TTFT %dms | %d/%d tok | VSZ %d MB",
-                                sample.runIndex,
-                                sample.ppTps,
-                                sample.tgTps,
-                                sample.ttftMs,
-                                sample.promptTokens,
-                                sample.genTokens,
-                                sample.peakVszMb
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    HorizontalDivider(thickness = 0.5.dp, color = ObsidianBorder)
+                    group.runs.forEach { run ->
+                        val isWinner = run.id == group.bestTgRun.id
+                        val runExpanded = expandedRecordId == run.id
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(ObsidianBg)
+                                .border(
+                                    0.5.dp,
+                                    if (isWinner) AccentBlue.copy(alpha = 0.45f) else ObsidianBorder,
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .clickable { onToggleRecord(run.id) }
+                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isWinner) {
+                                    Box(modifier = Modifier.size(6.dp).background(AccentBlue, CircleShape))
+                                }
+                                Text(
+                                    text = run.configTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isWinner) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "TG %.2f", run.avgTgTps),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AccentBlue,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "PP %.2f", run.avgPpTps),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StatusGreen,
+                                    maxLines = 1
+                                )
+                                IconButton(onClick = { onDeleteRecord(run.id) }, modifier = Modifier.size(20.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Delete run",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Load %.1fs · RSS %d MB · VSZ %d MB",
+                                    run.loadMs / 1000f,
+                                    run.peakRssMb,
+                                    run.peakVszMb
+                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            AnimatedVisibility(visible = runExpanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    run.samples.forEach { s ->
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "Sample %d: PP %.2f | TG %.2f | TTFT %dms | %d/%d tok",
+                                                s.runIndex, s.ppTps, s.tgTps, s.ttftMs, s.promptTokens, s.genTokens
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1002,6 +1169,7 @@ private fun LeaderboardCard(
 private fun HeroMetricColumn(
     label: String,
     value: String,
+    caption: String,
     ratio: Float,
     color: Color,
     modifier: Modifier = Modifier
@@ -1010,7 +1178,7 @@ private fun HeroMetricColumn(
         modifier = modifier
             .background(ObsidianBg, RoundedCornerShape(9.dp))
             .padding(horizontal = 9.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1047,6 +1215,13 @@ private fun HeroMetricColumn(
                     .background(color)
             )
         }
+        Text(
+            text = caption,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

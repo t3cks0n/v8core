@@ -104,6 +104,10 @@ class BenchmarkRepository(private val resultsFile: File) {
             .put("avgTtftMs", r.avgTtftMs)
             .put("peakRssMb", r.peakRssMb)
             .put("peakVszMb", r.peakVszMb)
+            .put("backend", r.backend)
+            .put("kvCacheQuant", r.kvCacheQuant)
+            .put("flashAttention", r.flashAttention)
+            .put("prefillThreads", r.prefillThreads)
             .put("samples", samplesArr)
     }
 
@@ -128,15 +132,20 @@ class BenchmarkRepository(private val resultsFile: File) {
                 )
             }
         }
+        val modelName = obj.optString("modelName")
+        val modelPath = obj.optString("modelPath")
+        val threads = obj.optInt("threads", 4)
+        val backend = obj.optString("backend", "").takeIf { it.isNotBlank() }
+            ?: BenchmarkRecord.inferBackend(modelName, modelPath)
         return BenchmarkRecord(
             id = obj.optString("id"),
-            modelName = obj.optString("modelName"),
-            modelPath = obj.optString("modelPath"),
+            modelName = modelName,
+            modelPath = modelPath,
             modelSizeMb = obj.optDouble("modelSizeMb", 0.0).toFloat(),
             timestampMs = obj.optLong("timestampMs", 0L),
             ppTarget = obj.optInt("ppTarget", 32),
             tgTarget = obj.optInt("tgTarget", 16),
-            threads = obj.optInt("threads", 4),
+            threads = threads,
             dynamicOption = obj.optInt("dynamicOption", 8),
             pinBigCores = obj.optBoolean("pinBigCores", true),
             loadMs = obj.optLong("loadMs", 0L),
@@ -145,7 +154,11 @@ class BenchmarkRepository(private val resultsFile: File) {
             avgTtftMs = obj.optLong("avgTtftMs", 0L),
             peakRssMb = obj.optInt("peakRssMb", 0),
             peakVszMb = obj.optInt("peakVszMb", 0),
-            samples = samples
+            samples = samples,
+            backend = backend,
+            kvCacheQuant = obj.optString("kvCacheQuant", "f16"),
+            flashAttention = obj.optBoolean("flashAttention", false),
+            prefillThreads = obj.optInt("prefillThreads", threads)
         )
     }
 
@@ -157,18 +170,53 @@ class BenchmarkRepository(private val resultsFile: File) {
                 BenchmarkSort.RECENT -> records.sortedByDescending { it.timestampMs }
             }
 
+        fun groupBenchmarkRecords(
+            records: List<BenchmarkRecord>,
+            sort: BenchmarkSort
+        ): List<BenchmarkModelGroup> {
+            if (records.isEmpty()) return emptyList()
+            val groups = records
+                .groupBy { it.modelName.trim().lowercase(Locale.US).ifBlank { it.modelPath.lowercase(Locale.US) } }
+                .values
+                .map { bucket ->
+                    val sortedRuns = sortRecords(bucket, sort)
+                    val bestTg = bucket.maxByOrNull { it.avgTgTps } ?: bucket.first()
+                    val bestPp = bucket.maxByOrNull { it.avgPpTps } ?: bucket.first()
+                    val latest = bucket.maxByOrNull { it.timestampMs } ?: bucket.first()
+                    val bestLoad = bucket.filter { it.loadMs > 0L }.minOfOrNull { it.loadMs } ?: latest.loadMs
+                    val minRss = bucket.filter { it.peakRssMb > 0 }.minOfOrNull { it.peakRssMb } ?: latest.peakRssMb
+                    val backend = if (bucket.any { it.isGguf }) "GGUF" else "MNN"
+                    BenchmarkModelGroup(
+                        modelName = latest.modelName,
+                        backend = backend,
+                        modelSizeMb = latest.modelSizeMb,
+                        runs = sortedRuns,
+                        bestTgRun = bestTg,
+                        bestPpRun = bestPp,
+                        latestRun = latest,
+                        bestLoadMs = bestLoad,
+                        minRssMb = minRss
+                    )
+                }
+            return when (sort) {
+                BenchmarkSort.FASTEST_TG -> groups.sortedByDescending { it.bestTgRun.avgTgTps }
+                BenchmarkSort.FASTEST_PP -> groups.sortedByDescending { it.bestPpRun.avgPpTps }
+                BenchmarkSort.RECENT -> groups.sortedByDescending { it.latestRun.timestampMs }
+            }
+        }
+
         fun exportMarkdownTable(records: List<BenchmarkRecord>): String {
             val sb = StringBuilder()
-            sb.append("| Model | Size | Config | PP (t/s) | TG (t/s) | Load | Peak RSS |\n")
-            sb.append("| :--- | ---: | :--- | ---: | ---: | ---: | ---: |\n")
-            for (r in records) {
-                val sizeStr = String.format(Locale.US, "%.0f MB", r.modelSizeMb)
-                val cfgStr = "${r.threads}T dyo${r.dynamicOption} ${if (r.pinBigCores) "A53" else "any"} ${r.ppTarget}/${r.tgTarget}"
+            sb.append("| Model | Backend | Size | Best Config | PP (t/s) | TG (t/s) | Load | RSS |\n")
+            sb.append("| :--- | :--- | ---: | :--- | ---: | ---: | ---: | ---: |\n")
+            for (g in groupBenchmarkRecords(records, BenchmarkSort.FASTEST_TG)) {
+                val r = g.bestTgRun
+                val sizeStr = String.format(Locale.US, "%.0f MB", g.modelSizeMb)
                 val ppStr = String.format(Locale.US, "%.2f", r.avgPpTps)
                 val tgStr = String.format(Locale.US, "%.2f", r.avgTgTps)
                 val loadStr = String.format(Locale.US, "%.1fs", r.loadMs / 1000f)
                 val rssStr = "${r.peakRssMb} MB"
-                sb.append("| ${r.modelName} | $sizeStr | $cfgStr | $ppStr | $tgStr | $loadStr | $rssStr |\n")
+                sb.append("| ${g.modelName} | ${g.backend} | $sizeStr | ${r.configTag} | $ppStr | $tgStr | $loadStr | $rssStr |\n")
             }
             return sb.toString().trimEnd()
         }

@@ -12,6 +12,7 @@ import com.v8core.app.data.ChatSession
 import com.v8core.app.engine.DiffusionRunRequest
 import com.v8core.app.engine.DiffusionSampler
 import com.v8core.app.engine.EngineLoadState
+import com.v8core.app.engine.KvCacheQuant
 import com.v8core.app.engine.LlmEvent
 import com.v8core.app.engine.ProcessMemory
 import com.v8core.app.engine.RuntimeConfig
@@ -34,6 +35,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -62,8 +64,9 @@ class DebugControlServer(
     fun start() {
         if (!running.compareAndSet(false, true)) return
         try {
-            val ss = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
+            val ss = ServerSocket()
             ss.reuseAddress = true
+            ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
             serverSocket = ss
             Log.i(TAG, "Listening on 127.0.0.1:$port")
             acceptThread = Thread({
@@ -81,7 +84,7 @@ class DebugControlServer(
             }
         } catch (t: Throwable) {
             running.set(false)
-            Log.e(TAG, "Failed to bind 127.0.0.1:$port: ${t.message}")
+            Log.e(TAG, "Failed to bind 127.0.0.1:$port: ${t.message}", t)
         }
     }
 
@@ -329,6 +332,17 @@ class DebugControlServer(
                 } else {
                     null
                 }
+                val historyArr = payload.optJSONArray("history")
+                val historyPairs = buildList<Pair<String, String>> {
+                    if (historyArr != null) {
+                        for (i in 0 until historyArr.length()) {
+                            val h = historyArr.optJSONObject(i) ?: continue
+                            val r = h.optString("role", "")
+                            val c = h.optString("content", "")
+                            if ((r == "user" || r == "assistant") && c.isNotBlank()) add(r to c)
+                        }
+                    }
+                }
                 val thinking = StringBuilder()
                 val answer = StringBuilder()
                 var statsJson = JSONObject()
@@ -337,6 +351,7 @@ class DebugControlServer(
                     app.engine.generateLlm(
                         prompt = prompt,
                         maxNewTokens = app.latestConfig.maxNewTokens,
+                        history = historyPairs,
                         imageBase64Jpeg = imageB64
                     ).collect { ev ->
                         when (ev) {
@@ -626,6 +641,9 @@ class DebugControlServer(
                     else -> BenchmarkPreset.QUICK
                 }
                 val repeats = query["repeats"]?.toIntOrNull()?.coerceIn(1, 3) ?: 1
+                val kvArg = query["kv"] ?: app.latestConfig.kvCacheQuant.cliArg
+                val faArg = query["fa"]?.let { it.lowercase() != "false" && it != "0" && it.lowercase() != "off" } ?: app.latestConfig.flashAttention
+                val tbArg = query["tb"]?.toIntOrNull()?.coerceIn(1, 8) ?: app.latestConfig.prefillThreads
                 val match = scanLocalModels().firstOrNull {
                     it.kind == com.v8core.app.data.ModelKind.LLM &&
                         it.validation.isValid &&
@@ -638,7 +656,10 @@ class DebugControlServer(
                     tgTarget = preset.tgTarget,
                     repeats = repeats,
                     threads = app.latestConfig.threads,
+                    prefillThreads = tbArg,
                     dynamicOption = app.latestConfig.dynamicOption,
+                    kvCacheQuant = KvCacheQuant.fromCliArg(kvArg).cliArg,
+                    flashAttention = faArg,
                     pinBigCores = app.latestConfig.pinBigCores
                 )
                 val beforeIds = runBlocking { app.benchmarkRepository.loadAll().map { it.id }.toSet() }
@@ -679,7 +700,12 @@ class DebugControlServer(
                     enableThinking = if (patch.has("enableThinking")) patch.optBoolean("enableThinking") else cur.enableThinking,
                     verboseTelemetry = if (patch.has("verboseTelemetry")) patch.optBoolean("verboseTelemetry") else cur.verboseTelemetry,
                     immersiveFullscreen = if (patch.has("immersiveFullscreen")) patch.optBoolean("immersiveFullscreen") else cur.immersiveFullscreen,
-                    debugServerEnabled = if (patch.has("debugServerEnabled")) patch.optBoolean("debugServerEnabled") else cur.debugServerEnabled
+                    debugServerEnabled = if (patch.has("debugServerEnabled")) patch.optBoolean("debugServerEnabled") else cur.debugServerEnabled,
+                    kvCacheQuant = if (patch.has("kvCacheQuant")) KvCacheQuant.fromCliArg(patch.optString("kvCacheQuant")) else cur.kvCacheQuant,
+                    flashAttention = if (patch.has("flashAttention")) patch.optBoolean("flashAttention") else cur.flashAttention,
+                    kvPrefixReuse = if (patch.has("kvPrefixReuse")) patch.optBoolean("kvPrefixReuse") else cur.kvPrefixReuse,
+                    contextSize = if (patch.has("contextSize")) patch.optInt("contextSize").coerceIn(2048, 8192) else cur.contextSize,
+                    prefillThreads = if (patch.has("prefillThreads")) patch.optInt("prefillThreads").coerceIn(4, 8) else cur.prefillThreads
                 )
                 runBlocking { app.settingsRepository.save(updated) }
                 app.latestConfig = updated
@@ -865,7 +891,12 @@ class DebugControlServer(
 
         fun configToJson(c: RuntimeConfig): JSONObject = JSONObject()
             .put("threads", c.threads)
+            .put("prefillThreads", c.prefillThreads)
             .put("dynamicOption", c.dynamicOption)
+            .put("kvCacheQuant", c.kvCacheQuant.cliArg)
+            .put("flashAttention", c.flashAttention)
+            .put("kvPrefixReuse", c.kvPrefixReuse)
+            .put("contextSize", c.contextSize)
             .put("pinBigCores", c.pinBigCores)
             .put("powerMode", c.powerMode)
             .put("enableThinking", c.enableThinking)
@@ -877,11 +908,16 @@ class DebugControlServer(
         fun recordToJson(r: BenchmarkRecord): JSONObject = JSONObject()
             .put("id", r.id)
             .put("modelName", r.modelName)
+            .put("backend", r.backend)
+            .put("configTag", r.configTag)
             .put("modelSizeMb", r.modelSizeMb.toDouble())
             .put("ppTarget", r.ppTarget)
             .put("tgTarget", r.tgTarget)
             .put("threads", r.threads)
+            .put("prefillThreads", r.prefillThreads)
             .put("dynamicOption", r.dynamicOption)
+            .put("kvCacheQuant", r.kvCacheQuant)
+            .put("flashAttention", r.flashAttention)
             .put("pinBigCores", r.pinBigCores)
             .put("loadMs", r.loadMs)
             .put("avgPpTps", r.avgPpTps.toDouble())

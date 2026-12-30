@@ -17,7 +17,10 @@ data class BenchmarkConfig(
     val tgTarget: Int = BenchmarkPreset.QUICK.tgTarget,
     val repeats: Int = 2,
     val threads: Int = 4,
+    val prefillThreads: Int = 4,
     val dynamicOption: Int = 8,
+    val kvCacheQuant: String = "q8_0",
+    val flashAttention: Boolean = true,
     val pinBigCores: Boolean = true,
     val kvReuse: Boolean = false
 )
@@ -51,10 +54,65 @@ data class BenchmarkRecord(
     val avgTtftMs: Long,
     val peakRssMb: Int,
     val peakVszMb: Int,
-    val samples: List<BenchmarkRunSample>
+    val samples: List<BenchmarkRunSample>,
+    val backend: String = inferBackend(modelName, modelPath),
+    val kvCacheQuant: String = "f16",
+    val flashAttention: Boolean = false,
+    val prefillThreads: Int = threads
 ) {
+    val isGguf: Boolean
+        get() = backend.equals("GGUF", ignoreCase = true)
+
     val configTag: String
-        get() = "${threads}T · dyo$dynamicOption · $ppTarget/$tgTarget"
+        get() = if (isGguf) {
+            buildString {
+                append("${threads}T")
+                if (prefillThreads != threads) append("/${prefillThreads}tb")
+                append(" · ${kvCacheQuant.uppercase()}")
+                if (flashAttention) append(" · FA")
+                append(" · $ppTarget/$tgTarget")
+            }
+        } else {
+            "${threads}T · dyo$dynamicOption · $ppTarget/$tgTarget"
+        }
+
+    val shortConfigTag: String
+        get() = if (isGguf) {
+            buildString {
+                append("${threads}T")
+                if (prefillThreads != threads) append("/${prefillThreads}tb")
+                append(" · ${kvCacheQuant.uppercase()}")
+                if (flashAttention) append(" · FA")
+            }
+        } else {
+            "${threads}T · dyo$dynamicOption"
+        }
+
+    companion object {
+        fun inferBackend(modelName: String, modelPath: String): String {
+            val combined = "$modelName $modelPath".lowercase()
+            return if (combined.contains(".gguf") || combined.contains("gguf") || combined.contains("lfm3")) {
+                "GGUF"
+            } else {
+                "MNN"
+            }
+        }
+    }
+}
+
+data class BenchmarkModelGroup(
+    val modelName: String,
+    val backend: String,
+    val modelSizeMb: Float,
+    val runs: List<BenchmarkRecord>,
+    val bestTgRun: BenchmarkRecord,
+    val bestPpRun: BenchmarkRecord,
+    val latestRun: BenchmarkRecord,
+    val bestLoadMs: Long,
+    val minRssMb: Int
+) {
+    val isGguf: Boolean
+        get() = backend.equals("GGUF", ignoreCase = true)
 }
 
 enum class BenchmarkPhase(val label: String) {

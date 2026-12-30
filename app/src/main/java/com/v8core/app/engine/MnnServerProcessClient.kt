@@ -73,7 +73,10 @@ class MnnServerProcessClient(
         loadCancelled.set(false)
         latestFilteredLine = ""
         val modelName = File(configPath).parentFile?.name ?: "MNN"
-        val cfgSummary = "${config.threads}T · dyo${if (config.dynamicOption == 0) 0 else 8} · ${if (config.pinBigCores) "A53" else "any"}"
+        val allowKvReuse = kvReuseOverride ?: (config.kvPrefixReuse && shouldUseKvReuse(configPath))
+        val cfgSummary = "${config.threads}T · dyo${if (config.dynamicOption == 0) 0 else 8}" +
+            (if (allowKvReuse) " · KV reuse" else "") +
+            " · ${if (config.pinBigCores) "A53" else "any"}"
         val bin = File(context.applicationInfo.nativeLibraryDir, SERVER_LIB_NAME)
         if (!bin.exists()) {
             lastError = "Missing ${bin.absolutePath}"
@@ -87,7 +90,6 @@ class MnnServerProcessClient(
             return false
         }
 
-        val allowKvReuse = kvReuseOverride ?: shouldUseKvReuse(configPath)
         val argv = buildArgv(bin.absolutePath, configPath, port, config, allowKvReuse)
         Log.i(TAG, "Starting mnn-server: ${argv.joinToString(" ")}")
 

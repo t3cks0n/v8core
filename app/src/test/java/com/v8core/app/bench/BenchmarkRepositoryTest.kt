@@ -48,9 +48,9 @@ class BenchmarkRepositoryTest {
         assertEquals(listOf("1", "3", "2"), BenchmarkRepository.sortRecords(all, BenchmarkSort.RECENT).map { it.id })
 
         val md = BenchmarkRepository.exportMarkdownTable(listOf(fast, slow))
-        assertTrue(md.contains("| Model | Size | Config | PP (t/s) | TG (t/s) | Load | Peak RSS |"))
-        assertTrue(md.contains("| Fast-1B | 900 MB | 4T dyo8 A53 32/16 | 21.50 | 4.90 | 4.2s | 1200 MB |"))
-        assertTrue(md.contains("| Slow-4B | 2400 MB | 4T dyo8 A53 32/16 | 5.10 | 1.10 | 4.2s | 1200 MB |"))
+        assertTrue(md.contains("| Model | Backend | Size | Best Config | PP (t/s) | TG (t/s) | Load | RSS |"))
+        assertTrue(md.contains("| Fast-1B | MNN | 900 MB | 4T · dyo8 · 32/16 | 21.50 | 4.90 | 4.2s | 1200 MB |"))
+        assertTrue(md.contains("| Slow-4B | MNN | 2400 MB | 4T · dyo8 · 32/16 | 5.10 | 1.10 | 4.2s | 1200 MB |"))
     }
 
     @Test

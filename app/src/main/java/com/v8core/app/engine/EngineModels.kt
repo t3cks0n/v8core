@@ -8,6 +8,20 @@ enum class MmapMode(val label: String) {
     ON("ON")
 }
 
+enum class KvCacheQuant(val label: String, val cliArg: String) {
+    F16("FP16", "f16"),
+    Q8_0("Q8_0", "q8_0"),
+    Q4_0("Q4_0", "q4_0");
+
+    companion object {
+        fun fromCliArg(raw: String?): KvCacheQuant = when (raw?.trim()?.lowercase(Locale.US)) {
+            "f16", "fp16" -> F16
+            "q4_0", "q4" -> Q4_0
+            else -> Q8_0
+        }
+    }
+}
+
 enum class SdPreviewMode(val label: String, val cliArg: String) {
     OFF("Off", "none"),
     PROJ("Proj", "proj"),
@@ -153,7 +167,12 @@ data class RuntimeConfig(
     val diffusionModelType: Int = DiffusionModelTypes.SD_1_5,
     val sdUseTaesd: Boolean = true,
     val sdPreviewMode: SdPreviewMode = SdPreviewMode.PROJ,
-    val incognitoBlockScreenshots: Boolean = false
+    val incognitoBlockScreenshots: Boolean = false,
+    val kvCacheQuant: KvCacheQuant = KvCacheQuant.Q8_0,
+    val flashAttention: Boolean = true,
+    val kvPrefixReuse: Boolean = true,
+    val contextSize: Int = 2048,
+    val prefillThreads: Int = 4
 ) {
     fun resolveUseMmap(modelSizeMb: Float): Boolean = when (mmapMode) {
         MmapMode.AUTO -> modelSizeMb >= AUTO_MMAP_THRESHOLD_MB
